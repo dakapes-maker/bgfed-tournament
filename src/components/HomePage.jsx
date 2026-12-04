@@ -1,6 +1,11 @@
 import { ArrowRight } from "lucide-react";
 import { useL, dateLocale } from "../config/langContext.js";
 
+// Κάρτα «Τελική Φάση 2026 – Live» (4–6/12/2026): δημοσιευμένο Google Sheet, ανοίγει σε νέα καρτέλα.
+// Κρύβεται μόνη της από 8/12/2026· να αφαιρεθεί από τον κώδικα στο επόμενο build.
+const FINAL_LIVE_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTyOCK1o4WtcvVI6LHJI3q_LeYqyepfpFkDsAVy5qCNH3jN8mjs1n9xs5hlDfrp-wJJRDCuXhHxNs7o/pubhtml";
+const FINAL_LIVE_UNTIL = new Date("2026-12-08T00:00:00+02:00");
+
 function parts(ymd, loc) {
   const d = new Date(`${ymd}T12:00:00`);
   const clean = (s) => s.replace(/\.$/, "");
@@ -33,6 +38,20 @@ export function HomePage({ seasonLabel, hero, upcoming, standings, activeComp, o
       </div>
       <div className="content home">
         {children}
+
+        {new Date() < FINAL_LIVE_UNTIL && (
+          <section className="home-elo-box">
+            <div>
+              <h2 className="profile-section-title" style={{ margin: 0 }}>
+                {L.lang === "en" ? "2026 Championship Final – Live" : "Τελική Φάση Πρωταθλήματος 2026 – Live"}
+              </h2>
+              <p>{L.lang === "en" ? "Brackets, «Η πεντάδα μου» and Calcutta in real time." : "Brackets, «Η πεντάδα μου» και Calcutta σε πραγματικό χρόνο."}</p>
+            </div>
+            <a className="home-btn accent" href={FINAL_LIVE_URL} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "none" }}>
+              {L.lang === "en" ? "Open" : "Άνοιγμα"} <ArrowRight size={16} />
+            </a>
+          </section>
+        )}
 
         <div className="home-top">
           <section className={`home-hero ${hero.kind}`}>
