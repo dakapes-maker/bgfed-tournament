@@ -97,6 +97,7 @@ import {
   tournamentInScope,
   scopeLabel,
 } from "./lib/seasons.js";
+import { eloWeightOf, cleanEloWeight, eloWeightLabel, ELO_WEIGHT_MIN, ELO_WEIGHT_MAX } from "./lib/eloWeight.js";
 import { seasonCompetitionId, seasonsOfCompetition, currentSeasonId, seasonName, nextSeasonId } from "./lib/seasonRegistry.js";
 import { buildRankingElo } from "./lib/eloRanking.js";
 import { addTournamentHeadToHead, headToHeadFrom, buildSeasonHeadToHead, loadTournamentForDisplay, loadStandingsImports } from "./lib/headToHead.js";
@@ -1460,7 +1461,7 @@ export default function TournamentManager() {
       liveEloJob = eloWriterRef.current.now(() =>
         loadEloStrict()
           .then((elo) => {
-            applyEloRoundBatch(elo, eloRoundMatches, matchLength);
+            applyEloRoundBatch(elo, eloRoundMatches, matchLength, eloWeightOf(sysState, seasonYear));
             markEloApplied(elo, tournamentId, tournamentName, "live");
             return saveEloChecked(elo).then((ok) => {
               if (ok) showFreshElo(elo);
@@ -1503,7 +1504,7 @@ export default function TournamentManager() {
         }
         if (elo) {
           newHistory.forEach((entry) => {
-            applyEloRoundBatch(elo, buildEloRoundMatches(entry.pairs, byId), matchLength);
+            applyEloRoundBatch(elo, buildEloRoundMatches(entry.pairs, byId), matchLength, eloWeightOf(sysState, seasonYear));
           });
           markEloApplied(elo, tournamentId, tournamentName, "end");
           if (await saveEloChecked(elo)) showFreshElo(elo);
@@ -2440,6 +2441,7 @@ export default function TournamentManager() {
         loadImport: async (id) => importDocs[id] || (await fetchTournamentData(id)),
         registry,
         withLedger: true,
+        weightOf: (sid) => eloWeightOf(sysState, sid),
       });
       const timeline = built.timeline;
       timeline.__ledger = built.ledger;
@@ -2500,6 +2502,7 @@ export default function TournamentManager() {
       const built = await buildRankingElo({
         members: eloMembers,
         catalogue, importIds, loadTournament: loadStrict, loadImport: loadStrict, registry,
+        weightOf: (sid) => eloWeightOf(sysState, sid),
       });
       elo = built.elo;
       Object.assign(appliedNow, built.applied);
@@ -2732,7 +2735,7 @@ export default function TournamentManager() {
             if (!w || !l) return;
             roundMatches.push({ w: w.name, l: l.name, ret: pr.result.method === "retirement" });
           });
-          applyEloRoundBatch(eloBefore, roundMatches, data.matchLength || 7);
+          applyEloRoundBatch(eloBefore, roundMatches, data.matchLength || 7, eloWeightOf(sysState, t.seasonYear));
         });
       }
       const eloNow = await loadElo();
@@ -3066,7 +3069,7 @@ export default function TournamentManager() {
               }
             });
           }
-          applyEloRoundBatch(eloRunning, buildEloRoundMatches(entry.pairs, byId), data.matchLength || 7);
+          applyEloRoundBatch(eloRunning, buildEloRoundMatches(entry.pairs, byId), data.matchLength || 7, eloWeightOf(sysState, t.seasonYear));
         });
         if (inSeason) {
           (data.players || []).forEach((p) => {
@@ -3136,7 +3139,7 @@ export default function TournamentManager() {
         const feedsElo = countsTowardRatings(t);
         if (!tournamentInScope(t, scope) || (competition !== "all" && (t.competitionId || DEFAULT_COMPETITION_ID) !== competition)) {
           if (feedsElo && data.history) {
-            data.history.forEach((entry) => applyEloRoundBatch(eloRunning, buildEloRoundMatches(entry.pairs, byId), data.matchLength || 7));
+            data.history.forEach((entry) => applyEloRoundBatch(eloRunning, buildEloRoundMatches(entry.pairs, byId), data.matchLength || 7, eloWeightOf(sysState, t.seasonYear)));
           }
           continue;
         }
@@ -3187,7 +3190,7 @@ export default function TournamentManager() {
         // ELO running total + leader snapshot for this tournament
         if (data.history && feedsElo) {
           data.history.forEach((entry) => {
-            applyEloRoundBatch(eloRunning, buildEloRoundMatches(entry.pairs, byId), data.matchLength || 7);
+            applyEloRoundBatch(eloRunning, buildEloRoundMatches(entry.pairs, byId), data.matchLength || 7, eloWeightOf(sysState, t.seasonYear));
           });
         }
         const eloValues = Object.entries(eloRunning.players);
@@ -3527,7 +3530,7 @@ export default function TournamentManager() {
                   <td>{r.round}</td>
                   <td>{pn(r.opponent)} <span className="cal-note">({Math.round(r.opponentRating)})</span></td>
                   <td>{r.ret ? (r.result === "win" ? `${L.wShort} (${L.retShort})` : `${L.lShort} (${L.retShort})`) : r.result === "win" ? L.winWord : L.lossWord}</td>
-                  <td className={r.delta > 0 ? "pos" : r.delta < 0 ? "neg" : ""}>{r.ret ? "—" : `${r.delta > 0 ? "+" : ""}${r.delta.toFixed(1)}`}</td>
+                  <td className={r.delta > 0 ? "pos" : r.delta < 0 ? "neg" : ""}>{r.ret ? "—" : `${r.delta > 0 ? "+" : ""}${r.delta.toFixed(1)}`}{!r.ret && eloWeightLabel(r.weight) && <span className="cal-note" title={L.eloWeightTip}> {eloWeightLabel(r.weight)}</span>}</td>
                   <td>{Math.round(r.ratingAfter)}</td>
                 </tr>
               ))}
@@ -5685,6 +5688,7 @@ export default function TournamentManager() {
       const built = await buildRankingElo({
         members, catalogue: archive, importIds,
         loadTournament: load, loadImport: load, registry,
+        weightOf: (sid) => eloWeightOf(sysState, sid),
       });
       const doc = { ...built.elo, appliedTournaments: built.applied, appliedImports: built.appliedImports, builtFrom: { at: new Date().toISOString(), matches: built.matches, players: Object.keys(built.elo.players).length } };
       setNotice("");
@@ -5927,11 +5931,17 @@ export default function TournamentManager() {
       (!d.qualZones || (
         Number.isInteger(Number(d.cutoffR32)) && Number(d.cutoffR32) >= 1 &&
         Number.isInteger(Number(d.cutoffR48)) && Number(d.cutoffR48) >= Number(d.cutoffR32)));
-    const startEdit = () => setRulesDraft({ year, bestOf: rules.bestOf, cutoffR32: rules.cutoffR32, cutoffR48: rules.cutoffR48, qualZones: !!rules.qualZones });
+    // ELO weight (2026-12-06.01): shown for competitions that feed an ELO
+    // ranking; only the super-admin changes it.
+    const ruleComp = seasonCompetitionId(sysState, year);
+    const feedsElo = eloRankingsFrom(sysState).some((r) => (r.competitionIds || []).includes(ruleComp));
+    const weightNow = cleanEloWeight(rules.eloWeight);
+    const weightOk = !d || !feedsElo || !isSuper || (Number(d.eloWeight) >= ELO_WEIGHT_MIN && Number(d.eloWeight) <= ELO_WEIGHT_MAX);
+    const startEdit = () => setRulesDraft({ year, bestOf: rules.bestOf, cutoffR32: rules.cutoffR32, cutoffR48: rules.cutoffR48, qualZones: !!rules.qualZones, eloWeight: weightNow });
     return (
       <div className="control-sub-card">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <strong>Σεζόν {sn(year)} — κανόνες Βαθμολογίας</strong>
+          <strong>Σεζόν {sn(year)} — κανόνες</strong>
           {!editing && !seasonLocked(sysState, year) && (
             <button className="btn-ghost" onClick={startEdit}>
               <Pencil size={13} /> Αλλαγή
@@ -5946,6 +5956,12 @@ export default function TournamentManager() {
                 ? <> 1η θέση: Παίκτης της Χρονιάς και πρόκριση στους 32 · θέσεις 2–{rules.cutoffR32}: πρόκριση στους 32 · θέσεις {rules.cutoffR32 + 1}–{rules.cutoffR48}: πρόκριση στους 48.</>
                 : <> Χωρίς ζώνες πρόκρισης.</>}
             </p>
+            {feedsElo && (
+              <p style={{ margin: "4px 0 0 0", fontSize: 14 }}>
+                Βαρύτητα ELO: <strong>{eloWeightLabel(weightNow) || "×1"}</strong>
+                <span style={{ color: "var(--muted)" }}>{weightNow === 1 ? " (κανονική)" : ` — κάθε αγώνας της σεζόν κινεί ${String(weightNow).replace(".", ",")} φορές τους βαθμούς`}</span>
+              </p>
+            )}
             {rules.toReview && (
               <p className="field-warning" style={{ margin: "4px 0 0 0" }}>
                 ⚠ Προς έλεγχο: πρώτη σεζόν της διοργάνωσης — ισχύουν οι αρχικές τιμές του συστήματος. Όρισε τους κανόνες από την προκήρυξη.
@@ -5982,6 +5998,18 @@ export default function TournamentManager() {
                 </>
               )}
             </div>
+            {feedsElo && isSuper && (
+              <div className="row" style={{ marginTop: 6 }}>
+                <div style={{ width: 150 }}>
+                  <label>Βαρύτητα ELO</label>
+                  <input type="number" min={ELO_WEIGHT_MIN} max={ELO_WEIGHT_MAX} step={0.05} value={d.eloWeight} onChange={(e) => setRulesDraft({ ...d, eloWeight: e.target.value })} />
+                </div>
+                <span style={{ fontSize: 13, color: "var(--muted)", alignSelf: "flex-end", paddingBottom: 10, maxWidth: 460 }}>
+                  1 = κανονική. Κάθε αγώνας της σεζόν κινεί 4 × √N × βαρύτητα βαθμούς ELO. Οι νέες σεζόν της διοργάνωσης την παίρνουν από την πιο πρόσφατη.
+                </span>
+              </div>
+            )}
+            {!weightOk && <p className="field-warning">Βαρύτητα ELO από {ELO_WEIGHT_MIN} έως {ELO_WEIGHT_MAX}.</p>}
             {!valid && <p className="field-warning">{d.qualZones ? "Ακέραιοι ≥ 1, και η θέση για τους 48 όχι μικρότερη από τη θέση για τους 32." : "Ακέραιος ≥ 1."}</p>}
             {d.qualZones && <p style={{ fontSize: 13, color: "var(--muted)", margin: "6px 0 0 0" }}>Με ζώνες πρόκρισης η Βαθμολογία χρωματίζει τις θέσεις: 1η Παίκτης της Χρονιάς, μετά πρόκριση στους 32 και στους 48 (κανόνας της Τελικής Φάσης της Ομοσπονδίας).</p>}
             <p style={{ fontSize: 13, color: "var(--muted)", margin: "8px 0 0 0" }}>
@@ -5989,7 +6017,7 @@ export default function TournamentManager() {
             </p>
             <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
               <button className="btn-secondary" onClick={() => setRulesDraft(null)}>Άκυρο</button>
-              <button className="btn-primary" disabled={!valid} onClick={saveSeasonRules}>Αποθήκευση</button>
+              <button className="btn-primary" disabled={!valid || !weightOk} onClick={saveSeasonRules}>Αποθήκευση</button>
             </div>
           </>
         )}
@@ -6008,6 +6036,10 @@ export default function TournamentManager() {
       qualZones: !!rulesDraft.qualZones,
       setAt: new Date().toISOString(),
     };
+    // ELO weight: kept only when it is not ×1 (same rule as storedRules).
+    const prevWeight = eloWeightOf(sysState, year);
+    const newWeight = cleanEloWeight(rulesDraft.eloWeight ?? prevWeight);
+    if (newWeight !== 1) next.eloWeight = newWeight;
     // Pin the rules of every earlier season that is still only inheriting,
     // so that rules set for this season can never change a past one.
     const all = { ...(sysState.seasonRules || {}) };
@@ -6026,7 +6058,9 @@ export default function TournamentManager() {
     if (await saveSysState({ seasonRules: all })) {
       setSysState((st) => ({ ...st, seasonRules: all }));
       setRulesDraft(null);
-      showToast(`Οι κανόνες της σεζόν ${sn(year)} αποθηκεύτηκαν.`);
+      showToast(newWeight !== prevWeight
+        ? `Οι κανόνες της σεζόν ${sn(year)} αποθηκεύτηκαν. Η βαρύτητα ELO άλλαξε: αν η σεζόν έχει ήδη αγώνες, τρέξε Recompute ELO.`
+        : `Οι κανόνες της σεζόν ${sn(year)} αποθηκεύτηκαν.`);
     } else {
       reportSaveFailure(`Κανόνες σεζόν ${sn(year)} — δεν αποθηκεύτηκαν`);
     }
@@ -7524,6 +7558,9 @@ export default function TournamentManager() {
                 <p style={{ margin: "0 0 6px 0" }}>
                   {L.eloHowP2a} <code>S = 4 × √N</code>{L.eloHowP2b}
                 </p>
+                <p style={{ margin: "0 0 6px 0" }}>
+                  {L.eloHowWeight}
+                </p>
                 <p style={{ margin: 0 }}>
                   {L.eloHowP3} <strong>{L.eloHowCaveat}</strong> {L.eloHowP3b}
                 </p>
@@ -8085,7 +8122,7 @@ export default function TournamentManager() {
                               <td>{pn(r.opponent)} <span className="cal-note">({Math.round(r.opponentRating)})</span></td>
                               <td><span className={`recent-res ${r.result === "win" ? "w" : "l"}`} title={r.ret ? L.retShort : undefined}>{r.result === "win" ? L.wShort : L.lShort}</span></td>
                               <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                                {r.ret ? <span className="cal-note">{L.retShort}</span> : <strong className={r.delta > 0 ? "pos" : r.delta < 0 ? "neg" : ""}>{`${r.delta > 0 ? "+" : ""}${r.delta.toFixed(1)}`}</strong>}{" "}
+                                {r.ret ? <span className="cal-note">{L.retShort}</span> : <strong className={r.delta > 0 ? "pos" : r.delta < 0 ? "neg" : ""}>{`${r.delta > 0 ? "+" : ""}${r.delta.toFixed(1)}`}</strong>}{!r.ret && eloWeightLabel(r.weight) && <span className="cal-note" title={L.eloWeightTip}> {eloWeightLabel(r.weight)}</span>}{" "}
                                 <span className="cal-note">→ {Math.round(r.ratingAfter)}</span>
                               </td>
                             </tr>

@@ -1,6 +1,6 @@
 import { applyEloRoundBatch, ELO_INITIAL, eloWinProbability, eloPointsAtStake, isEloGuest } from "./elo.js";
 import { normalizeName } from "./persons.js";
-import { importCompetitionId, importDateIso } from "./imports.js";
+import { importCompetitionId, importDateIso, importSeason } from "./imports.js";
 import { DEFAULT_COMPETITION_ID } from "./competitions.js";
 import { isMatchlist, countedMatchlistMatches } from "./matchlists.js";
 
@@ -20,8 +20,10 @@ import { isMatchlist, countedMatchlistMatches } from "./matchlists.js";
  *   loadTournament async (id) => data   (should throw on a failed read)
  *   loadImport     async (id) => doc    (should throw on a failed read)
  *   registry       { players } — names of imported players
+ *   weightOf       (seasonId) => ELO weight of the season (lib/eloWeight.js);
+ *                  default ×1. Match lists have no season → ×1.
  * Returns { elo, applied, appliedImports, matches, ledger, timeline }. */
-export async function buildRankingElo({ members, catalogue, importIds, loadTournament, loadImport, registry, withLedger = false }) {
+export async function buildRankingElo({ members, catalogue, importIds, loadTournament, loadImport, registry, withLedger = false, weightOf = () => 1 }) {
   const elo = { players: {}, initialized: true };
   const applied = {};
   const appliedImports = {};
@@ -33,7 +35,7 @@ export async function buildRankingElo({ members, catalogue, importIds, loadTourn
   const events = [];
   (catalogue || [])
     .filter((t) => t.isOfficial && members.has(t.competitionId || DEFAULT_COMPETITION_ID))
-    .forEach((t) => events.push({ kind: "app", id: t.id, name: t.name, date: t.date }));
+    .forEach((t) => events.push({ kind: "app", id: t.id, name: t.name, date: t.date, weight: weightOf(t.seasonYear) }));
   for (const id of importIds || []) {
     const doc = await loadImport(id);
     if (!doc || !doc.personMap || !members.has(importCompetitionId(doc))) continue;
@@ -41,7 +43,7 @@ export async function buildRankingElo({ members, catalogue, importIds, loadTourn
       countedMatchlistMatches(doc).forEach((m) => events.push({ kind: "listMatch", id, name: doc.name, date: m.iso, doc, m }));
       continue;
     }
-    events.push({ kind: "import", id, name: doc.name, date: importDateIso(doc.date) || doc.importedAt, doc });
+    events.push({ kind: "import", id, name: doc.name, date: importDateIso(doc.date) || doc.importedAt, doc, weight: weightOf(importSeason(doc)) });
   }
   // Stable sort: same moment → in-app first, then imports in list order
   // (the matches of a list already in play order).
@@ -49,7 +51,7 @@ export async function buildRankingElo({ members, catalogue, importIds, loadTourn
 
   // One batch of simultaneous matches: rows for the ledger use the ratings
   // BEFORE the batch, exactly as applyEloRoundBatch does.
-  function applyBatch(batch, ml, base, participants) {
+  function applyBatch(batch, ml, base, participants, weight = 1) {
     const pending = [];
     if (withLedger) {
       batch.forEach((m) => {
@@ -57,13 +59,13 @@ export async function buildRankingElo({ members, catalogue, importIds, loadTourn
         const lKey = normalizeName(m.l);
         const wR = isEloGuest(wKey) ? ELO_INITIAL : elo.players[wKey]?.rating ?? ELO_INITIAL;
         const lR = isEloGuest(lKey) ? ELO_INITIAL : elo.players[lKey]?.rating ?? ELO_INITIAL;
-        const delta = m.ret ? 0 : (1 - eloWinProbability(wR, lR, ml)) * eloPointsAtStake(ml);
-        const row = { ...base, round: m.round ?? base.round, matchLength: ml, ret: !!m.ret };
+        const delta = m.ret ? 0 : (1 - eloWinProbability(wR, lR, ml)) * eloPointsAtStake(ml, weight);
+        const row = { ...base, round: m.round ?? base.round, matchLength: ml, ret: !!m.ret, ...(weight !== 1 ? { weight } : {}) };
         pending.push([wKey, { ...row, opponent: m.l + (isEloGuest(lKey) ? " (φιλοξ.)" : ""), opponentRating: lR, result: "win", delta }]);
         pending.push([lKey, { ...row, opponent: m.w + (isEloGuest(wKey) ? " (φιλοξ.)" : ""), opponentRating: wR, result: "loss", delta: -delta }]);
       });
     }
-    applyEloRoundBatch(elo, batch, ml);
+    applyEloRoundBatch(elo, batch, ml, weight);
     batch.forEach((m) => {
       if (m.ret) return;
       matches += 1;
@@ -103,7 +105,7 @@ export async function buildRankingElo({ members, catalogue, importIds, loadTourn
           if (!w || !l) return;
           batch.push({ w: w.name, l: l.name, ret: pr.result.method === "retirement" });
         });
-        applyBatch(batch, ml, { date: ev.date, tournamentId: ev.id, tournamentName: ev.name, round: entry.round ?? idx + 1 }, participants);
+        applyBatch(batch, ml, { date: ev.date, tournamentId: ev.id, tournamentName: ev.name, round: entry.round ?? idx + 1 }, participants, ev.weight);
       });
     } else if (ev.kind === "listMatch") {
       const d = ev.doc;
@@ -136,7 +138,7 @@ export async function buildRankingElo({ members, catalogue, importIds, loadTourn
           if (!W || !Lp) return;
           batch.push({ w: W.name, l: Lp.name, ret: m.method === "retirement", round: m.roundLabel || m.round });
         });
-        applyBatch(batch, ml, { date: ev.date, tournamentId: ev.id, tournamentName: d.name, round: "", imported: true }, participants);
+        applyBatch(batch, ml, { date: ev.date, tournamentId: ev.id, tournamentName: d.name, round: "", imported: true }, participants, ev.weight);
       });
     }
     if (withLedger) {
