@@ -3481,7 +3481,12 @@ export default function TournamentManager() {
     .filter((t) => (archiveCompetition ? (t.competitionId || DEFAULT_COMPETITION_ID) === archiveCompetition : true))
     .sort((a, b) => new Date(b.date) - new Date(a.date));
   const archiveHasFilter = searchName || dateFrom || dateTo || archiveSeason || archiveCompetition;
-  const archiveSeasonOptions = [...new Set([...archive, ...importedCatalogue()].map((t) => Number(t.seasonYear) || seasonForDate(t.date)).filter(Boolean))].sort((a, b) => b - a);
+  // Season options follow the chosen competition: only seasons that have
+  // tournaments of that competition (all seasons when no competition is chosen).
+  const archiveSeasonsFor = (comp) => [...new Set([...archive, ...importedCatalogue()]
+    .filter((t) => (comp ? (t.competitionId || DEFAULT_COMPETITION_ID) === comp : true))
+    .map((t) => Number(t.seasonYear) || seasonForDate(t.date)).filter(Boolean))].sort((a, b) => b - a);
+  const archiveSeasonOptions = archiveSeasonsFor(archiveCompetition);
   const visibleArchive = archiveHasFilter || showAllArchive ? filteredArchive : filteredArchive.slice(0, 10);
   // #endregion Παράγωγες τιμές για τις οθόνες
 
@@ -8725,18 +8730,18 @@ export default function TournamentManager() {
                 <label>{L.arTo}</label>
                 <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
               </div>
+              <div style={{ width: 180 }}>
+                <label>{L.stCompetition}</label>
+                <select value={archiveCompetition} onChange={(e) => { const comp = e.target.value; setArchiveCompetition(comp); if (archiveSeason && !archiveSeasonsFor(comp).includes(Number(archiveSeason))) setArchiveSeason(""); }} style={{ width: "100%", fontFamily: "'Source Sans 3', sans-serif", fontSize: 15, padding: "9px 12px", border: "1px solid var(--border)", borderRadius: 7, background: "#fff" }}>
+                  <option value="">{L.allF}</option>
+                  {competitionsFrom(sysState).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </div>
               <div style={{ width: 140 }}>
                 <label>{L.stSeason}</label>
                 <select value={archiveSeason} onChange={(e) => setArchiveSeason(e.target.value)} style={{ width: "100%", fontFamily: "'Source Sans 3', sans-serif", fontSize: 15, padding: "9px 12px", border: "1px solid var(--border)", borderRadius: 7, background: "#fff" }}>
                   <option value="">{L.allF}</option>
                   {archiveSeasonOptions.map((y) => <option key={y} value={y}>{sn(y)}</option>)}
-                </select>
-              </div>
-              <div style={{ width: 180 }}>
-                <label>{L.stCompetition}</label>
-                <select value={archiveCompetition} onChange={(e) => setArchiveCompetition(e.target.value)} style={{ width: "100%", fontFamily: "'Source Sans 3', sans-serif", fontSize: 15, padding: "9px 12px", border: "1px solid var(--border)", borderRadius: 7, background: "#fff" }}>
-                  <option value="">{L.allF}</option>
-                  {competitionsFrom(sysState).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
               </div>
             </div>
