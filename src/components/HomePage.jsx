@@ -1,10 +1,11 @@
 import { ArrowRight } from "lucide-react";
 import { useL, dateLocale } from "../config/langContext.js";
 
-// Κάρτα «Τελική Φάση 2026 – Live» (4–6/12/2026): δημοσιευμένο Google Sheet, ανοίγει σε νέα καρτέλα.
-// Κρύβεται μόνη της από 8/12/2026· να αφαιρεθεί από τον κώδικα στο επόμενο build.
-const FINAL_LIVE_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTyOCK1o4WtcvVI6LHJI3q_LeYqyepfpFkDsAVy5qCNH3jN8mjs1n9xs5hlDfrp-wJJRDCuXhHxNs7o/pubhtml";
-const FINAL_LIVE_UNTIL = new Date("2026-12-08T00:00:00+02:00");
+// Ανακοίνωση «Τελική Φάση Πρωταθλήματος 2026» (αποτελέσματα, 4–6/12/2026) — αντικαθιστά την κάρτα Live.
+// Το κουμπί ανοίγει την εισαγωγή (βρίσκεται στα «Τελευταία» με το όνομά της), αλλιώς το Αρχείο.
+// Κρύβεται μόνη της από 1/1/2027· να αφαιρεθεί από τον κώδικα σε επόμενο build.
+const FINAL_2026_NAME = "Τελική Φάση Πρωταθλήματος 2026";
+const FINAL_2026_UNTIL = new Date("2027-01-01T00:00:00+02:00");
 
 function parts(ymd, loc) {
   const d = new Date(`${ymd}T12:00:00`);
@@ -39,19 +40,27 @@ export function HomePage({ seasonLabel, hero, upcoming, standings, activeComp, o
       <div className="content home">
         {children}
 
-        {new Date() < FINAL_LIVE_UNTIL && (
-          <section className="home-elo-box">
-            <div>
-              <h2 className="profile-section-title" style={{ margin: 0 }}>
-                {L.lang === "en" ? "2026 Championship Final – Live" : "Τελική Φάση Πρωταθλήματος 2026 – Live"}
-              </h2>
-              <p>{L.lang === "en" ? "Brackets, «Η πεντάδα μου» and Calcutta in real time." : "Brackets, «Η πεντάδα μου» και Calcutta σε πραγματικό χρόνο."}</p>
-            </div>
-            <a className="home-btn accent" href={FINAL_LIVE_URL} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "none" }}>
-              {L.lang === "en" ? "Open" : "Άνοιγμα"} <ArrowRight size={16} />
-            </a>
-          </section>
-        )}
+        {new Date() < FINAL_2026_UNTIL && (() => {
+          const imp = recent.find((t) => t.imported && t.name === FINAL_2026_NAME);
+          const en = L.lang === "en";
+          return (
+            <section className="home-elo-box">
+              <div>
+                <h2 className="profile-section-title" style={{ margin: 0 }}>
+                  {en ? "2026 Championship Final – Results" : "Τελική Φάση Πρωταθλήματος 2026 – Αποτελέσματα"}
+                </h2>
+                <p>
+                  {en
+                    ? <>Greek Champion 2026: <b>Stefanos Charaklias</b>. 2nd Panagiotis Kalofolias, 3rd Stefanos Bonanos. Cholargos, 4–6 December, 48 players.</>
+                    : <>Πρωταθλητής Ελλάδος 2026 ο <b>Στέφανος Χαρακλιάς</b>. 2ος ο Παναγιώτης Καλοφωλιάς, 3ος ο Στέφανος Μπονάνος. Χολαργός, 4–6 Δεκεμβρίου, 48 παίκτες.</>}
+                </p>
+              </div>
+              <button className="home-btn accent" onClick={() => (imp ? onOpenTournament(imp.id, true) : nav.archive())}>
+                {en ? "Results" : "Αποτελέσματα"} <ArrowRight size={16} />
+              </button>
+            </section>
+          );
+        })()}
 
         <div className="home-top">
           <section className={`home-hero ${hero.kind}`}>
