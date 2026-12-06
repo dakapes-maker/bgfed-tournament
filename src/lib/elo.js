@@ -5,7 +5,7 @@ import { normalizeName, displayNameFor } from "./persons.js";
 /*                                                                        */
 /* Win probability P and points-at-stake S are match-length aware:        */
 /*   P(A beats B) = 1 / (1 + 10^(-(Ra-Rb) * sqrt(N) / 2000))               */
-/*   S = ELO_K_BASE * sqrt(N)                                              */
+/*   S = ELO_K_BASE * sqrt(N) * W   (W = season weight, default 1)          */
 /* where N = match length (points to win a single match).                 */
 /* This shape (P scaled by sqrt(N)) is well-attested across independent    */
 /* backgammon-Elo sources tracing to FIBS in the 1990s. The specific       */
@@ -33,8 +33,9 @@ export function eloWinProbability(ratingA, ratingB, matchLength) {
   return 1 / (1 + Math.pow(10, (-D * Math.sqrt(matchLength)) / 2000));
 }
 
-export function eloPointsAtStake(matchLength) {
-  return ELO_K_BASE * Math.sqrt(matchLength);
+/* weight: the season's «Βαρύτητα ELO» (lib/eloWeight.js), default ×1. */
+export function eloPointsAtStake(matchLength, weight = 1) {
+  return ELO_K_BASE * Math.sqrt(matchLength) * weight;
 }
 
 
@@ -56,8 +57,8 @@ export function ensureEloPlayer(elo, name) {
  * but the loser's retirement still counts toward their all-time matches
  * total (same rule as Season Standings' %), so it's tracked here too, in
  * this same pass, rather than needing a separate heavy recompute. */
-export function applyEloRoundBatch(elo, roundMatches, matchLength) {
-  const S = eloPointsAtStake(matchLength);
+export function applyEloRoundBatch(elo, roundMatches, matchLength, weight = 1) {
+  const S = eloPointsAtStake(matchLength, weight);
   // 5D: guests (registry «guest») play every match at a fresh 1500 and keep nothing.
   const dropGuests = () => roundMatches.forEach((m) => [m.w, m.l].forEach((n) => {
     const k = normalizeName(n);

@@ -254,9 +254,12 @@ export function rulesForSeason(sys, year) {
 }
 
 /** The stored copy of a season's rules (what createSeason / saveSeasonRules
- * pin): best-of, cut-offs and the zones switch. */
+ * pin): best-of, cut-offs, the zones switch and the ELO weight. */
 export function storedRules(r, setAt) {
-  return { bestOf: r.bestOf, cutoffR32: r.cutoffR32, cutoffR48: r.cutoffR48, qualZones: !!r.qualZones, setAt };
+  const w = Number(r.eloWeight);
+  // eloWeight (2026-12-06.01): kept only when it is not ×1, so seasons
+  // without a weight store exactly what they stored before.
+  return { bestOf: r.bestOf, cutoffR32: r.cutoffR32, cutoffR48: r.cutoffR48, qualZones: !!r.qualZones, ...(w > 0 && w !== 1 ? { eloWeight: w } : {}), setAt };
 }
 
 /* ---- Season closing (Build 3D) ------------------------------------------
