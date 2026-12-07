@@ -89,7 +89,7 @@ export const UI = {
     hNoUpcoming: "Δεν υπάρχουν προγραμματισμένες αγωνιστικές.",
     hOfDone: (n) => `από ${n} ολοκληρώθηκαν`,
     hPoints: (n) => `${n} βαθμοί`,
-    hRoundOf: (r, n) => `Γύρος ${r} από ${n}`,
+    hRoundOf: (r, n) => (n ? `Γύρος ${r} από ${n}` : `Γύρος ${r}`),
     hSub: "Ζωντανά τουρνουά, βαθμολογίες διοργανώσεων και η πανελλήνια κατάταξη ELO, με πλήρη διαφάνεια σε κάθε υπολογισμό.",
     hTitle: "Τα πάντα για το αγωνιστικό backgammon στην Ελλάδα",
     hWinner: "Νικητής",
@@ -208,6 +208,19 @@ export const UI = {
     searchPlaceholder: "Βρες παίκτη…",
     supportedBy: "Με την υποστήριξη της Ελληνικής Ομοσπονδίας Backgammon",
     tAutoBye: "Αυτόματο ρεπό",
+    elimCriterion: (e) => e.active
+      ? "Πρώτο κριτήριο — γύρος αποκλεισμού: παραμένει στο τουρνουά (πάνω από όλους τους αποκλεισμένους)."
+      : e.withdrew
+        ? `Πρώτο κριτήριο — γύρος αποκλεισμού: αποχώρησε${e.eliminatedRound ? ` μετά τον γύρο ${e.eliminatedRound}` : " πριν παίξει"} (κάτω από όσους έμειναν περισσότερο).`
+        : `Πρώτο κριτήριο — γύρος αποκλεισμού: αποκλείστηκε στον γύρο ${e.eliminatedRound} με ${e.losses} ${e.losses === 1 ? "ήττα" : "ήττες"} (κάτω από όσους έμειναν περισσότερο).`,
+    elimLead: (n) => `Τουρνουά με αποκλεισμό μετά από ${n} ${n === 1 ? "ήττα" : "ήττες"}: πρώτα όσοι παραμένουν, μετά οι αποκλεισμένοι κατά γύρο αποκλεισμού (όσο αργότερα, τόσο ψηλότερα). Μέσα σε κάθε ομάδα:`,
+    elimOut: (r) => `Αποκλ. Γ${r}`,
+    elimWithdrew: (r) => (r ? `Αποχώρησε μετά τον Γ${r}` : "Αποχώρησε"),
+    tElimMeta: (n) => `Αποκλεισμός με ${n} ${n === 1 ? "ήττα" : "ήττες"}`,
+    tMaxRounds: (n) => `έως ${n} γύροι`,
+    tRemaining: "Παραμένουν",
+    tRoundsN: (n) => `${n} ${n === 1 ? "γύρος" : "γύροι"}`,
+    tUntilOne: "μέχρι να μείνει ένας",
     tCards: "Κάρτες",
     tDotsNote: "Δίπλα σε κάθε όνομα οι νίκες (●) και ήττες (○) πριν από αυτόν τον γύρο· πρώτα οι αγώνες με τις περισσότερες νίκες.",
     tFinished: "Ολοκληρώθηκε",
@@ -320,7 +333,7 @@ export const UI = {
     hNoUpcoming: "No match days scheduled.",
     hOfDone: (n) => `of ${n} finished`,
     hPoints: (n) => `${n} points`,
-    hRoundOf: (r, n) => `Round ${r} of ${n}`,
+    hRoundOf: (r, n) => (n ? `Round ${r} of ${n}` : `Round ${r}`),
     hSub: "Live tournaments, competition standings and the national ELO ranking, with every calculation open to see.",
     hTitle: "Everything about competitive backgammon in Greece",
     hWinner: "Winner",
@@ -439,6 +452,19 @@ export const UI = {
     searchPlaceholder: "Find a player…",
     supportedBy: "Supported by the Hellenic Backgammon Federation",
     tAutoBye: "Automatic bye",
+    elimCriterion: (e) => e.active
+      ? "First criterion — elimination round: still in the tournament (above everyone eliminated)."
+      : e.withdrew
+        ? `First criterion — elimination round: withdrew${e.eliminatedRound ? ` after round ${e.eliminatedRound}` : " before playing"} (below those who lasted longer).`
+        : `First criterion — elimination round: eliminated in round ${e.eliminatedRound} with ${e.losses} ${e.losses === 1 ? "loss" : "losses"} (below those who lasted longer).`,
+    elimLead: (n) => `Tournament with elimination after ${n} ${n === 1 ? "loss" : "losses"}: first those still in, then the eliminated by elimination round (the later, the higher). Within each group:`,
+    elimOut: (r) => `Out R${r}`,
+    elimWithdrew: (r) => (r ? `Withdrew after R${r}` : "Withdrew"),
+    tElimMeta: (n) => `Out after ${n} ${n === 1 ? "loss" : "losses"}`,
+    tMaxRounds: (n) => `up to ${n} rounds`,
+    tRemaining: "Still in",
+    tRoundsN: (n) => `${n} ${n === 1 ? "round" : "rounds"}`,
+    tUntilOne: "until one is left",
     tCards: "Cards",
     tDotsNote: "Next to each name: wins (●) and losses (○) before this round; matches with the most wins come first.",
     tFinished: "Finished",

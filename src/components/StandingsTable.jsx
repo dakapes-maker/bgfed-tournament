@@ -38,7 +38,7 @@ function decidingKeys(row) {
   return new Set([d.above, d.below].filter((c) => c && c.decidedBy !== "shared").map((c) => c.decidedBy));
 }
 
-export function StandingsTable({ standings, tiebreaks, L, totalRounds, sideBets, isAdmin, inProgress, onToggleExclusion, onOpenPlayer }) {
+export function StandingsTable({ standings, tiebreaks, L, totalRounds, sideBets, isAdmin, inProgress, onToggleExclusion, onOpenPlayer, eliminateAfter }) {
   // Explanation open under this player's row (tap on the rank).
   const [openTie, setOpenTie] = useState(null);
   const showCols = !!tiebreaks;
@@ -57,7 +57,7 @@ export function StandingsTable({ standings, tiebreaks, L, totalRounds, sideBets,
   return (
     <>
     {tiebreaks && (
-      <CriteriaNotice summary={L.ttSummary} moreLabel={L.critMore} lessLabel={L.critLess} definitions={L.ttDefs} closing={L.ttHowTo} />
+      <CriteriaNotice lead={eliminateAfter ? L.elimLead(eliminateAfter) : undefined} summary={L.ttSummary} moreLabel={L.critMore} lessLabel={L.critLess} definitions={L.ttDefs} closing={L.ttHowTo} />
     )}
     <div className="card table-scroll" style={{ padding: 0, overflowX: "auto" }}>
       <table className="std-table">
@@ -86,7 +86,7 @@ export function StandingsTable({ standings, tiebreaks, L, totalRounds, sideBets,
             const decided = decidingKeys(p);
             return (
             <React.Fragment key={p.id}>
-            <tr>
+            <tr className={p.elim && !p.elim.active ? "std-row-out" : undefined}>
               <td
                 className="rank std-sticky-rank"
                 style={{ whiteSpace: "nowrap", cursor: canOpen ? "pointer" : undefined }}
@@ -99,6 +99,9 @@ export function StandingsTable({ standings, tiebreaks, L, totalRounds, sideBets,
               <td className="standings-name std-sticky-name" style={{ cursor: "pointer" }} onClick={() => onOpenPlayer && onOpenPlayer(normalizeName(p.name))}>
                 {L.pn ? L.pn(p.name) : p.name}
                 {p.withdrawn && <span className="withdrawn-note">{L.ttWithdrawnIn(p.withdrawnRound)}</span>}
+                {p.elim && !p.elim.active && (
+                  <span className="withdrawn-note elim-note">{p.elim.withdrew ? L.elimWithdrew(p.elim.eliminatedRound) : L.elimOut(p.elim.eliminatedRound)}</span>
+                )}
               </td>
               {rounds.length > 0 && (
                 <td className="rounds-seq">{rounds.map((r) => <React.Fragment key={r}>{roundCell(p, r, L, nameOf)}</React.Fragment>)}</td>

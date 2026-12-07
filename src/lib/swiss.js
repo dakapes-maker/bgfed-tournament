@@ -202,8 +202,11 @@ function headToHead(a, b) {
  * below } } — above/below compare with the neighbour on that side when it
  * has the same wins: { name, ahead, decidedBy, values (both sides' BH,
  * Cut-1, Median), h2h, and for a shared place reason ("many"|"even"|
- * "notPlayed") and count (players in it) }. With no result at all yet, every rank is null. */
-export function sortStandings(players, tiebreaks) {
+ * "notPlayed") and count (players in it) }. With no result at all yet, every rank is null.
+ * Optional `elimination` (2026-12-07.04, from eliminationState): rows are
+ * grouped first by still in / elimination round (later = higher), a tie is
+ * only within the same group, and each row gets `elim` (its state). */
+export function sortStandings(players, tiebreaks, elimination) {
   const tb = tiebreaks || computeTiebreaks(players);
   const val = (p) => tb[p.id] || { buchholz: 0, cut1: 0, median: 0, oppValues: [] };
   const keys = ["buchholz", "cut1", "median"];
@@ -217,11 +220,26 @@ export function sortStandings(players, tiebreaks) {
   const technical = (a, b) => String(a.name).localeCompare(String(b.name), "el");
   const anyResult = players.some((p) => (p.matchLog || []).length > 0);
 
+  // 2026-12-07.04 — elimination (lib/elimination.js eliminationState): first
+  // those still in, then the eliminated by elimination round (later = higher);
+  // the usual criteria inside each. Without it every stage is 0 → as before.
+  const stageOf = (p) => {
+    const e = elimination && elimination[p.id];
+    if (!e) return 0;
+    return e.active ? Infinity : e.eliminatedRound;
+  };
   const out = [];
-  const byWins = {};
-  players.forEach((p) => { (byWins[p.wins] = byWins[p.wins] || []).push({ ...p, rank: null, shared: false, tie: null }); });
-  Object.keys(byWins).map(Number).sort((a, b) => b - a).forEach((wins) => {
-    const group = byWins[wins].sort((a, b) => (firstDiff(a, b)?.d ?? 0) || technical(a, b));
+  const groups = new Map(); // "stage|wins" → rows
+  players.forEach((p) => {
+    const stage = stageOf(p);
+    const key = `${stage}|${p.wins}`;
+    if (!groups.has(key)) groups.set(key, { stage, wins: p.wins, rows: [] });
+    const row = { ...p, rank: null, shared: false, tie: null };
+    if (elimination && elimination[p.id]) row.elim = elimination[p.id];
+    groups.get(key).rows.push(row);
+  });
+  [...groups.values()].sort((a, b) => (a.stage === b.stage ? 0 : b.stage > a.stage ? 1 : -1) || b.wins - a.wins).forEach(({ rows }) => {
+    const group = rows.sort((a, b) => (firstDiff(a, b)?.d ?? 0) || technical(a, b));
     // Still level after 1–4 → sub-groups; head-to-head only for exactly two.
     const sub = [];
     group.forEach((r) => {

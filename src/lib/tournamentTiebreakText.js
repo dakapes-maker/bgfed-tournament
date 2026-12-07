@@ -48,10 +48,14 @@ export function opponentsBreakdown(tb, L) {
   ];
 }
 
-/** The lines explaining a row: its tie (when level on wins with someone)
- * and the breakdown of its opponents. */
+/** The lines explaining a row: its elimination round (elimination
+ * tournaments only), its tie (when level on wins with someone in the same
+ * group) and the breakdown of its opponents. */
 export function tournamentTieExplanation(row, tb, L) {
   const lines = [];
+  // 2026-12-07.04: in an elimination tournament the first criterion is the
+  // elimination round (transparency rule: shown before the usual chain).
+  if (row && row.elim && L.elimCriterion) lines.push(L.elimCriterion(row.elim));
   const tie = row && row.tie;
   if (tie) {
     lines.push(L.ttWith(tie.withNames, row.wins));

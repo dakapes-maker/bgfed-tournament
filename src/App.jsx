@@ -165,6 +165,7 @@ import {
 } from "./lib/seasonView.js";
 import { buildConsistencyReport, describeStaleReasons, shortTournamentLabel } from "./lib/consistency.js";
 import { generatePairings, replayPlayersFromHistory, computeTiebreaks, sortStandings } from "./lib/swiss.js";
+import { cleanEliminateAfter, loadedTotalRounds, eliminationState, pairingPool, tournamentEndsAfterRound, ELIMINATION_MAX } from "./lib/elimination.js";
 import { winnerTieLine } from "./lib/tournamentTiebreakText.js";
 import { buildXlsx } from "./lib/xlsx.js";
 import { isEmbeddedOnFederationSite, formatDate } from "./lib/utils.js";
@@ -294,6 +295,9 @@ export default function TournamentManager() {
   const [createdAt, setCreatedAt] = useState(null);
   const [tournamentName, setTournamentName] = useState("");
   const [totalRounds, setTotalRounds] = useState(5);
+  // 2026-12-07.04: elimination after N losses (null = ordinary Swiss); with it,
+  // totalRounds 0 = «until one is left» (lib/elimination.js).
+  const [eliminateAfterLosses, setEliminateAfterLosses] = useState(null);
   const [matchLength, setMatchLength] = useState(7);
   const [sideBets, setSideBets] = useState([]);
   const [calcuttaEntries, setCalcuttaEntries] = useState([]);
@@ -907,7 +911,7 @@ export default function TournamentManager() {
         }
         try {
           const d = await loadTournamentForDisplay(t.id);
-          const rows = sortStandings(d?.players || []);
+          const rows = sortStandings(d?.players || [], undefined, eliminationState(d?.players || [], d?.eliminateAfterLosses));
           out.push({
             id: t.id, name: t.name, date: t.date, imported: false,
             winner: rows[0] ? rows.filter((r) => r.rank === 1).map((r) => r.name).join(" · ") : null,
@@ -973,14 +977,15 @@ export default function TournamentManager() {
 
   // #region Τουρνουά & γύροι
   function currentSnapshot() {
-    return { tournamentName, totalRounds, matchLength, seasonYear, competitionId, organisation, organisationClubId, calendarEntryId, liveStandingsEnabled, isOfficial, sideBets, calcuttaEntries, finance: financeCopyRef.current, phase, players, round, currentPairings, history, createdAt };
+    return { tournamentName, totalRounds, ...(eliminateAfterLosses ? { eliminateAfterLosses } : {}), matchLength, seasonYear, competitionId, organisation, organisationClubId, calendarEntryId, liveStandingsEnabled, isOfficial, sideBets, calcuttaEntries, finance: financeCopyRef.current, phase, players, round, currentPairings, history, createdAt };
   }
 
-  async function persistCurrent(nextPhase, nextRound, nextPlayers, nextPairings, nextHistory, nextSideBets = sideBets, nextCalcuttaEntries = calcuttaEntries) {
+  async function persistCurrent(nextPhase, nextRound, nextPlayers, nextPairings, nextHistory, nextSideBets = sideBets, nextCalcuttaEntries = calcuttaEntries, nextTotalRounds = totalRounds) {
     if (!tournamentId) return;
     const snapshot = {
       tournamentName,
-      totalRounds,
+      totalRounds: nextTotalRounds,
+      ...(eliminateAfterLosses ? { eliminateAfterLosses } : {}),
       matchLength,
       seasonYear,
       competitionId,
@@ -1007,7 +1012,7 @@ export default function TournamentManager() {
         name: tournamentName || "Untitled",
         date: createdAt,
         status: nextPhase === "finished" ? "Completed" : "In progress",
-        totalRounds,
+        totalRounds: nextTotalRounds,
         isOfficial,
         seasonYear,
         competitionId,
@@ -1042,8 +1047,8 @@ export default function TournamentManager() {
 
   /** A season write of this tournament's players, tried twice (saveSeason
    * honestly reports success/failure). */
-  function seasonWriteJob(playersNow, live) {
-    const write = () => pushSeasonUpdate(seasonYear, tournamentId, tournamentName || "Untitled", createdAt, playersNow, { live, totalRounds });
+  function seasonWriteJob(playersNow, live, totalRoundsNow = totalRounds) {
+    const write = () => pushSeasonUpdate(seasonYear, tournamentId, tournamentName || "Untitled", createdAt, playersNow, { live, totalRounds: totalRoundsNow });
     return async () => {
       let ok = await write();
       if (!ok) {
@@ -1069,6 +1074,7 @@ export default function TournamentManager() {
     setCreatedAt(new Date().toISOString());
     setTournamentName("");
     setTotalRounds(5);
+    setEliminateAfterLosses(null);
     setMatchLength(7);
     setSideBets([]);
     setCalcuttaEntries([]);
@@ -1359,9 +1365,15 @@ export default function TournamentManager() {
       return;
     }
     if (players.length < 3) return;
+    // 2026-12-07.04: with elimination only the active players are drawn.
+    const pool = pairingPool(players, eliminateAfterLosses);
+    if (pool.length < 2) {
+      showToast("Χρειάζονται τουλάχιστον δύο ενεργοί παίκτες για την κλήρωση.");
+      return;
+    }
     // 5B.4: keep a copy of the competition's finances as they are now.
     setFinanceCopy(financeSnapshotOf(competitionsFrom(sysState).find((c) => c.id === competitionId)));
-    const pairing = generatePairings(players, 1);
+    const pairing = generatePairings(pool, 1);
     setCurrentPairings(pairing);
     setRound(1);
     setPhase("tournament");
@@ -1539,7 +1551,7 @@ export default function TournamentManager() {
     // person plainly if the season really didn't update. Through the serial
     // writer, after any live write still waiting or running (2026-10-19).
     function pushSeasonUpdateWithRetry(playersNow = updatedPlayers, live = false) {
-      return liveSeasonWriterRef.current.now(seasonWriteJob(playersNow, live));
+      return liveSeasonWriterRef.current.now(seasonWriteJob(playersNow, live, finishing ? finalTotalRounds : totalRounds));
     }
 
     let noticeMsg =
@@ -1547,13 +1559,18 @@ export default function TournamentManager() {
         ? `Note: ${currentPairings.rematchCount} forced rematch due to limited pairing options.`
         : "";
 
-    if (round >= totalRounds) {
+    // 2026-12-07.04: with elimination the tournament also ends when one (or
+    // nobody) is left; its totalRounds then becomes the rounds played.
+    const finishing = tournamentEndsAfterRound({ n: eliminateAfterLosses, totalRounds, round, playersAfter: updatedPlayers });
+    const finalTotalRounds = finishing && eliminateAfterLosses ? round : totalRounds;
+    if (finishing) {
       // 2026-11-09.01: the last round's ELO is written before the tournament
       // shows as finished, so the consistency check never reads it half-done.
       if (liveEloJob) await liveEloJob;
       setPhase("finished");
       setCurrentPairings(null);
-      await persistCurrent("finished", round, updatedPlayers, null, newHistory);
+      if (finalTotalRounds !== totalRounds) setTotalRounds(finalTotalRounds);
+      await persistCurrent("finished", round, updatedPlayers, null, newHistory, sideBets, calcuttaEntries, finalTotalRounds);
       if (!liveStandingsEnabled && ratingsCount && updateSeasonRequested) {
         let elo = null;
         try {
@@ -1596,7 +1613,7 @@ export default function TournamentManager() {
       }
     } else {
       const nextRound = round + 1;
-      const nextPairing = generatePairings(updatedPlayers, nextRound);
+      const nextPairing = generatePairings(pairingPool(updatedPlayers, eliminateAfterLosses), nextRound);
       setRound(nextRound);
       setCurrentPairings(nextPairing);
       await persistCurrent("tournament", nextRound, updatedPlayers, nextPairing, newHistory);
@@ -1613,7 +1630,7 @@ export default function TournamentManager() {
     }
     setNotice(noticeMsg);
     // 2026-11-09.01: fresh check once everything of the last round is written.
-    if (round >= totalRounds) refreshHealth();
+    if (finishing) refreshHealth();
   }
   // #endregion Τουρνουά & γύροι
 
@@ -1895,7 +1912,8 @@ export default function TournamentManager() {
         setTournamentId(`t${Date.now()}`);
         setCreatedAt(data.createdAt || new Date().toISOString());
         setTournamentName(data.tournamentName || "");
-        setTotalRounds(data.totalRounds || 5);
+        setTotalRounds(loadedTotalRounds(data));
+        setEliminateAfterLosses(cleanEliminateAfter(data.eliminateAfterLosses));
         setMatchLength(data.matchLength || 7);
         setSideBets(data.sideBets || []);
         setCalcuttaEntries(data.calcuttaEntries || []);
@@ -1934,7 +1952,8 @@ export default function TournamentManager() {
     setTournamentId(id);
     setCreatedAt(data.createdAt || null);
     setTournamentName(data.tournamentName || "");
-    setTotalRounds(data.totalRounds || 5);
+    setTotalRounds(loadedTotalRounds(data));
+    setEliminateAfterLosses(cleanEliminateAfter(data.eliminateAfterLosses));
     setMatchLength(data.matchLength || 7);
     setSideBets(data.sideBets || []);
     setCalcuttaEntries(data.calcuttaEntries || []);
@@ -3228,7 +3247,7 @@ export default function TournamentManager() {
         // Tournament title — only for tournaments that have actually
         // finished; an in-progress test tournament has no real winner yet.
         if (data.phase === "finished") {
-          const standings = sortStandings(tPlayers);
+          const standings = sortStandings(tPlayers, undefined, eliminationState(tPlayers, data.eliminateAfterLosses));
           if (standings.length > 0) {
             const winner = standings[0];
             const key = normalizeName(winner.name);
@@ -3514,7 +3533,21 @@ export default function TournamentManager() {
       {consistencyReport && <ConsistencyReportView report={consistencyReport} onClose={() => setConsistencyReport(null)} />}
       </>
   );
-  const standings = sortStandings(players, tiebreaks);
+  // 2026-12-07.04: elimination tournaments rank those still in first.
+  const elimState = eliminationState(players, eliminateAfterLosses);
+  const standings = sortStandings(players, tiebreaks, elimState);
+  const stillIn = elimState ? Object.values(elimState).filter((e) => e.active).length : null;
+  // Does the tournament end once the live round is closed (with its results so far)?
+  const endsAfterThisRound = (() => {
+    if (!eliminateAfterLosses) return round >= totalRounds;
+    if (phase !== "tournament" || !currentPairings) return false;
+    const after = replayPlayersFromHistory(players, [...history, { round, pairs: currentPairings.pairs, bye: currentPairings.bye }]);
+    return tournamentEndsAfterRound({ n: eliminateAfterLosses, totalRounds, round, playersAfter: after });
+  })();
+  // Header line: «Swiss, 5 γύροι» or «Αποκλεισμός με 2 ήττες, μέχρι να μείνει ένας».
+  const formatLine = eliminateAfterLosses
+    ? `${L.tElimMeta(eliminateAfterLosses)}, ${phase === "finished" ? L.tRoundsN(totalRounds) : totalRounds ? L.tMaxRounds(totalRounds) : L.tUntilOne}`
+    : L.tSwissRounds(totalRounds);
   const byId = {};
   players.forEach((p) => (byId[p.id] = p));
 
@@ -6171,8 +6204,9 @@ export default function TournamentManager() {
       ["Σεζόν", sn(seasonYear)],
       ["Διοργάνωση", comp ? `${comp.name} — ${COMPETITION_LEVEL_LABEL[comp.level] || comp.level}` : competitionName(comps, competitionId)],
       ["Σύλλογος της διοργάνωσης", (() => { const c = competitionById(competitionId); return c && c.ownerClubId ? clubDisplay(sysState, c.ownerClubId, "—") : "—"; })()],
-      ["Κατάσταση", phase === "finished" ? "Ολοκληρώθηκε" : `Σε εξέλιξη — γύρος ${round} από ${totalRounds}`],
-      ["Γύροι", totalRounds],
+      ["Κατάσταση", phase === "finished" ? "Ολοκληρώθηκε" : totalRounds ? `Σε εξέλιξη — γύρος ${round} από ${totalRounds}` : `Σε εξέλιξη — γύρος ${round}`],
+      ["Γύροι", totalRounds || "μέχρι να μείνει ένας"],
+      ...(eliminateAfterLosses ? [["Αποκλεισμός", `μετά από ${eliminateAfterLosses} ${eliminateAfterLosses === 1 ? "ήττα" : "ήττες"}`]] : []),
       ["Μήκος αγώνα", `${matchLength} πόντοι`],
       ["Παίκτες", players.length],
       ["Αγώνες με αποτέλεσμα", matchesPlayed],
@@ -6474,6 +6508,9 @@ export default function TournamentManager() {
         .rounds-seq .round-cell { display: inline-block; width: 1.6em; text-align: left; font-size: inherit; }
         .rounds-seq .round-cell.bye { font-size: inherit; }
         .withdrawn-note { display: block; font-size: 12px; color: var(--muted); font-weight: 400; }
+        .std-row-out td { color: var(--muted); }
+        .std-row-out .wins-highlight, .std-row-out .round-cell { opacity: 0.6; }
+        .elim-note { color: var(--accent); }
 
         .delete-control { display: flex; justify-content: flex-end; margin-bottom: 12px; }
         .recompute-panel { display: flex; justify-content: space-between; align-items: center; gap: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 18px; margin-bottom: 20px; flex-wrap: wrap; }
@@ -9098,10 +9135,43 @@ export default function TournamentManager() {
                   <input type="text" value={tournamentName} onChange={(e) => setTournamentName(e.target.value)} placeholder="π.χ. 14ο Πανελλήνιο Πρωτάθλημα" />
                 </div>
               )}
+              <div className="setup-field">
+                <label>Αποκλεισμός μετά από N ήττες</label>
+                <select
+                  value={eliminateAfterLosses || ""}
+                  onChange={(e) => {
+                    const n = cleanEliminateAfter(e.target.value);
+                    // Switching it on starts at «until one is left»; off goes back to 5 rounds.
+                    if (n && !eliminateAfterLosses) setTotalRounds(0);
+                    if (!n && eliminateAfterLosses) setTotalRounds(5);
+                    setEliminateAfterLosses(n);
+                  }}
+                >
+                  <option value="">Όχι — κανονικό Swiss</option>
+                  {Array.from({ length: ELIMINATION_MAX }, (_, i) => i + 1).map((n) => (
+                    <option key={n} value={n}>{n} {n === 1 ? "ήττα (νοκ-άουτ)" : "ήττες"}</option>
+                  ))}
+                </select>
+                {eliminateAfterLosses && (
+                  <span className="cal-note">Νοκ-άουτ με ζευγαρώματα Swiss: όποιος φτάσει τις {eliminateAfterLosses} {eliminateAfterLosses === 1 ? "ήττα" : "ήττες"} (και η Α.Α. ή η διπλή Α.Α. μετράει ήττα) δεν ξαναμπαίνει στην κλήρωση. Ο παίκτης που απενεργοποιείται στην κατάταξη θεωρείται ότι αποχώρησε.</span>
+                )}
+              </div>
               <div className="setup-two">
                 <div className="setup-field">
                   <label>Γύροι</label>
-                  <input type="number" min={3} max={9} value={totalRounds} onChange={(e) => setTotalRounds(Math.max(3, Math.min(9, Number(e.target.value) || 5)))} />
+                  {eliminateAfterLosses ? (
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <select value={totalRounds ? "max" : "until"} onChange={(e) => setTotalRounds(e.target.value === "max" ? 5 : 0)}>
+                        <option value="until">Μέχρι να μείνει ένας</option>
+                        <option value="max">Το πολύ…</option>
+                      </select>
+                      {totalRounds > 0 && (
+                        <input type="number" min={1} max={15} value={totalRounds} style={{ width: 70 }} onChange={(e) => setTotalRounds(Math.max(1, Math.min(15, Number(e.target.value) || 5)))} />
+                      )}
+                    </div>
+                  ) : (
+                    <input type="number" min={3} max={9} value={totalRounds} onChange={(e) => setTotalRounds(Math.max(3, Math.min(9, Number(e.target.value) || 5)))} />
+                  )}
                 </div>
                 <div className="setup-field">
                   <label>Μήκος (πόντοι)</label>
@@ -9253,7 +9323,8 @@ export default function TournamentManager() {
                   Το τουρνουά <strong>«{tournamentName || "Backgammon Tournament"}»</strong> πρόκειται να ξεκινήσει με <strong>{players.length} παίκτες</strong>.
                 </p>
                 <dl className="start-summary">
-                  <dt>Γύροι</dt><dd>{totalRounds} · αγώνες στους {matchLength} πόντους</dd>
+                  <dt>Γύροι</dt><dd>{eliminateAfterLosses ? (totalRounds ? `το πολύ ${totalRounds}` : "μέχρι να μείνει ένας") : totalRounds} · αγώνες στους {matchLength} πόντους</dd>
+                  {eliminateAfterLosses && (<><dt>Αποκλεισμός</dt><dd>Αποκλεισμός μετά από {eliminateAfterLosses} {eliminateAfterLosses === 1 ? "ήττα" : "ήττες"} · {totalRounds ? `το πολύ ${totalRounds} γύροι` : "μέχρι να μείνει ένας"}</dd></>)}
                   <dt>Ημερομηνία</dt><dd>{dateLong} · σεζόν {sn(seasonYear)}</dd>
                   {tFin.enabled && (<><dt>Side bet</dt><dd>{sideCount} παίκτες</dd></>)}
                   <dt>Μετράει σε</dt><dd>{countsText}</dd>
@@ -9282,9 +9353,10 @@ export default function TournamentManager() {
           <TournamentHeader
             live
             name={tournamentName || "Backgammon Tournament"}
-            meta={[createdAt ? new Date(createdAt).toLocaleDateString(dloc) : null, L.tPlayersN(players.length), L.tSwissRounds(totalRounds), L.tMatchLen(matchLength)].filter(Boolean).join(" · ")}
+            meta={[createdAt ? new Date(createdAt).toLocaleDateString(dloc) : null, L.tPlayersN(players.length), formatLine, L.tMatchLen(matchLength)].filter(Boolean).join(" · ")}
             counters={[
-              { label: L.tRound, value: round, of: totalRounds },
+              { label: L.tRound, value: round, of: totalRounds || undefined },
+              ...(elimState ? [{ label: L.tRemaining, value: stillIn, of: players.length }] : []),
               (() => {
                 const prs = (currentPairings && currentPairings.pairs) || [];
                 const done = prs.filter((p) => p.result).length;
@@ -9448,9 +9520,9 @@ export default function TournamentManager() {
                     <button
                       className="btn-primary"
                       disabled={!roundComplete}
-                      onClick={() => (round >= totalRounds ? setConfirmingFinish(true) : finalizeRoundAndAdvance(true))}
+                      onClick={() => (endsAfterThisRound ? setConfirmingFinish(true) : finalizeRoundAndAdvance(true))}
                     >
-                      {round >= totalRounds ? "Ολοκλήρωση τουρνουά" : "Κλήρωση επόμενου γύρου"} <ArrowRight size={16} />
+                      {endsAfterThisRound ? "Ολοκλήρωση τουρνουά" : "Κλήρωση επόμενου γύρου"} <ArrowRight size={16} />
                     </button>
                     {!confirmingRedraw ? (
                       <button className="btn-ghost" onClick={() => setConfirmingRedraw(true)}>
@@ -9476,7 +9548,7 @@ export default function TournamentManager() {
               </>
             )}
 
-            {view === "standings" && <StandingsTable standings={standings} tiebreaks={tiebreaks} L={L} totalRounds={totalRounds} sideBets={tFin.enabled ? sideBets : []} isAdmin={isAdmin} inProgress onToggleExclusion={toggleExclusion} onOpenPlayer={(k) => registry.players[k] && openPlayerDetail(k)} />}
+            {view === "standings" && <StandingsTable standings={standings} tiebreaks={tiebreaks} L={L} totalRounds={totalRounds || round} eliminateAfter={eliminateAfterLosses} sideBets={tFin.enabled ? sideBets : []} isAdmin={isAdmin} inProgress onToggleExclusion={toggleExclusion} onOpenPlayer={(k) => registry.players[k] && openPlayerDetail(k)} />}
             {view === "finance" && isAdmin && tFin.enabled && (
               <FinanceTab
               players={players} totalRounds={totalRounds} isAdmin={isAdmin}
@@ -9500,7 +9572,7 @@ export default function TournamentManager() {
         <>
           <TournamentHeader
             name={tournamentName || "Backgammon Tournament"}
-            meta={[createdAt ? new Date(createdAt).toLocaleDateString(dloc) : null, L.tPlayersN(players.length), L.tSwissRounds(totalRounds), L.tMatchLen(matchLength)].filter(Boolean).join(" · ")}
+            meta={[createdAt ? new Date(createdAt).toLocaleDateString(dloc) : null, L.tPlayersN(players.length), formatLine, L.tMatchLen(matchLength)].filter(Boolean).join(" · ")}
             counters={[{ label: L.tRounds, value: totalRounds, of: totalRounds }, { label: L.tPlayers, value: players.length, of: players.length }]}
           />
           <div className="content" style={{ maxWidth: 1600 }}>
@@ -9664,7 +9736,7 @@ export default function TournamentManager() {
               </>
             )}
 
-            {view === "standings" && <StandingsTable standings={standings} tiebreaks={tiebreaks} L={L} totalRounds={totalRounds} sideBets={tFin.enabled ? sideBets : []} isAdmin={isAdmin} onToggleExclusion={toggleExclusion} onOpenPlayer={(k) => registry.players[k] && openPlayerDetail(k)} />}
+            {view === "standings" && <StandingsTable standings={standings} tiebreaks={tiebreaks} L={L} totalRounds={totalRounds || round} eliminateAfter={eliminateAfterLosses} sideBets={tFin.enabled ? sideBets : []} isAdmin={isAdmin} onToggleExclusion={toggleExclusion} onOpenPlayer={(k) => registry.players[k] && openPlayerDetail(k)} />}
             {view === "finance" && isAdmin && tFin.enabled && (
               <FinanceTab
               players={players} totalRounds={totalRounds} isAdmin={isAdmin}
