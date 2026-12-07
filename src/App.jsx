@@ -35,6 +35,10 @@ import {
 } from "lucide-react";
 import {
   loadUserDocStrict,
+  recordAccountSignIn,
+  listAccountsStrict,
+  listAdminUsersStrict,
+  saveAdminUser,
   loadContactsStrict,
   saveContacts,
   saveRegistry,
@@ -186,6 +190,7 @@ import { setPermissionUser } from "./lib/permissions.js";
 import { mergeContacts, stripPrivate, splitRegistry } from "./lib/privateContacts.js";
 import { LoginDialog } from "./components/LoginDialog.jsx";
 import { AccountMenu, AccountNotice } from "./components/AccountMenu.jsx";
+import { AdminUsersPanel } from "./components/AdminUsersPanel.jsx";
 
 /* ---------------------------------------------------------------------- */
 /* Component                                                              */
@@ -251,7 +256,7 @@ export default function TournamentManager() {
   // test the Firestore rules make. While this is being worked out the app
   // behaves as for a visitor, so no admin screen flashes up.
   const [authUser, setAuthUser] = useState(null); // { uid, email, emailVerified } or null
-  const [authRights, setAuthRights] = useState("out"); // out | checking | unverified | none | admin | clubAdmin | error
+  const [authRights, setAuthRights] = useState("out"); // out | checking | unverified | none | disabled | admin | clubAdmin | error
   const [adminClubIds, setAdminClubIds] = useState([]); // 5C: clubs of a club administrator
   const [adminDataReady, setAdminDataReady] = useState(false); // private contacts joined into the registry
   const [showLogin, setShowLogin] = useState(false);
@@ -410,6 +415,19 @@ export default function TournamentManager() {
 
   function reportSaveFailure(what) {
     setSaveFailures((prev) => [...prev.filter((f) => f.what !== what), { what, at: new Date().toISOString() }]);
+  }
+
+  // Tab «Διαχειριστές» (build 2026-12-07.01): users/{uid} written by the super
+  // administrator; blocked like every other write when start-up reads failed.
+  async function saveAdminUserChecked(uid, data, what) {
+    const label = what || "Διαχειριστής";
+    if (writesBlockedRef.current) {
+      reportSaveFailure(`${label} — δεν επιχειρήθηκε, γιατί η βάση δεν διαβάστηκε σωστά στην εκκίνηση`);
+      return false;
+    }
+    const ok = await saveAdminUser(uid, data);
+    if (!ok) reportSaveFailure(label);
+    return !!ok;
   }
 
   async function guardedSave(saveFn, what, arg) {
@@ -581,6 +599,9 @@ export default function TournamentManager() {
         return;
       }
       setAuthUser({ uid: user.uid, email: user.email, emailVerified: user.emailVerified });
+      // Sign-in record accounts/{uid} (tab «Διαχειριστές»): every signed-in
+      // user, administrator or not; best effort — a failure only warns.
+      recordAccountSignIn(user);
       if (!user.emailVerified) {
         setAuthRights("unverified");
         return;
@@ -591,7 +612,7 @@ export default function TournamentManager() {
       let clubIds = [];
       try {
         const d = await loadUserDocStrict(user.uid);
-        rights = d && d.role === "admin" ? "admin" : d && d.role === "clubAdmin" ? "clubAdmin" : "none";
+        rights = d && d.role === "admin" ? "admin" : d && d.role === "clubAdmin" ? "clubAdmin" : d && d.role === "disabled" ? "disabled" : "none";
         // clubIds: an array of club ids; a single string (typed as string in the
         // console instead of array) is accepted too. Spaces are ignored.
         if (rights === "clubAdmin") clubIds = (Array.isArray(d.clubIds) ? d.clubIds : typeof d.clubIds === "string" ? [d.clubIds] : []).map((x) => String(x).trim()).filter(Boolean);
@@ -8328,6 +8349,7 @@ export default function TournamentManager() {
               {isSuper && <button className={`tab ${controlTab === "data" ? "active" : ""}`} onClick={() => setControlTab("data")}>Δεδομένα</button>}
               {isSuper && <button className={`tab ${controlTab === "backup" ? "active" : ""}`} onClick={() => setControlTab("backup")}>Backup</button>}
               {isSuper && <button className={`tab ${controlTab === "settings" ? "active" : ""}`} onClick={() => setControlTab("settings")}>Ρυθμίσεις</button>}
+              {isSuper && <button className={`tab ${controlTab === "admins" ? "active" : ""}`} onClick={() => setControlTab("admins")}>Διαχειριστές</button>}
               {isSuper && <button className={`tab ${controlTab === "imports" ? "active" : ""}`} onClick={() => { setControlTab("imports"); if (importsList === null) loadImportsList(); }}>Εισαγωγές</button>}
             </div>
 
@@ -8688,6 +8710,20 @@ export default function TournamentManager() {
             )}
 
             {controlTab === "imports" && renderImportsTab()}
+
+            {controlTab === "admins" && isSuper && authUser && (
+              <AdminUsersPanel
+                registry={registry}
+                clubs={clubsFrom(sysState)}
+                me={{ uid: authUser.uid, email: authUser.email }}
+                loadUsers={listAdminUsersStrict}
+                loadAccounts={listAccountsStrict}
+                loadUserStrict={loadUserDocStrict}
+                save={saveAdminUserChecked}
+                onOpenPlayer={openPlayerDetail}
+                showToast={showToast}
+              />
+            )}
 
             {controlTab === "settings" && (
               <>

@@ -101,6 +101,75 @@ export async function loadUserDocStrict(uid) {
   return await getDocDataStrict("users", uid);
 }
 
+/* Build 2026-12-07.01 (tab «Διαχειριστές»): the super administrator manages
+ * club administrators from the app. users/{uid} = { email, role: "admin"
+ * (console only) | "clubAdmin" | "disabled", clubIds, personId, createdAt,
+ * createdBy, updatedAt, updatedBy }. accounts/{uid} = sign-in record written
+ * by each signed-in user: { email, emailVerified, firstSignInAt,
+ * lastSignInAt } — how the app finds a player's sign-in account (uid) by the
+ * email in private/contacts, without a server. */
+
+const ACCOUNT_REWRITE_MS = 12 * 60 * 60 * 1000;
+
+/** Records the signed-in user's own accounts/{uid} (best effort, returns
+ * true/false, never throws). Deliberately NOT through can(): it is not an
+ * administrator's write but every user's own sign-in record, and the rules
+ * only accept the email and verification the token itself carries. Writes
+ * only when the document is missing, when email/emailVerified changed, or
+ * when lastSignInAt is older than 12 hours — not on every token refresh. */
+export async function recordAccountSignIn(user) {
+  if (!user || !user.uid || !user.email) return false;
+  try {
+    const ref = doc(db, "accounts", user.uid);
+    const snap = await getDoc(ref);
+    const prev = snap.exists() ? snap.data() : null;
+    const now = new Date();
+    const fresh = prev
+      && prev.email === user.email
+      && prev.emailVerified === !!user.emailVerified
+      && prev.lastSignInAt
+      && now - new Date(prev.lastSignInAt) < ACCOUNT_REWRITE_MS;
+    if (fresh) return true;
+    await setDoc(ref, {
+      email: user.email,
+      emailVerified: !!user.emailVerified,
+      firstSignInAt: prev?.firstSignInAt || now.toISOString(),
+      lastSignInAt: now.toISOString(),
+    });
+    return true;
+  } catch (e) {
+    console.warn("Δεν καταγράφηκε η σύνδεση (accounts):", e?.code || e);
+    return false;
+  }
+}
+
+/** Strict: every sign-in record [{ uid, ...data }]; THROWS when the listing
+ * failed (super administrator only — the rules refuse everyone else). */
+export async function listAccountsStrict() {
+  const snap = await getDocs(collection(db, "accounts"));
+  return snap.docs.map((d) => ({ uid: d.id, ...d.data() }));
+}
+
+/** Strict: every users/{uid} document [{ uid, ...data }]; THROWS on failure. */
+export async function listAdminUsersStrict() {
+  const snap = await getDocs(collection(db, "users"));
+  return snap.docs.map((d) => ({ uid: d.id, ...d.data() }));
+}
+
+/** Writes the whole users/{uid} document (no merge) — the caller builds it
+ * from a strict read made just before (loadUserDocStrict), so no field is
+ * lost. Only through can(user, "manageAdmins", uid): a super administrator,
+ * never on their own document. Returns true on success, false on failure. */
+export async function saveAdminUser(uid, data) {
+  if (!can(currentPermissionUser(), "manageAdmins", uid)) return false;
+  try {
+    await setDoc(doc(db, "users", uid), data);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /* ---------------------------------------------------------------------- */
 /* Players' private contact details (5A): private/contacts =               */
 /* { version: 1, players: { <personId>: { email, phone, membership,        */
