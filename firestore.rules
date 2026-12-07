@@ -6,7 +6,12 @@ rules_version = '2';
 // Διαχειριστής = συνδεδεμένος, με επιβεβαιωμένο email, και users/{uid}
 // με role "admin" (υπερ-διαχειριστής) ή "clubAdmin" (διαχειριστής συλλόγου,
 // 5C· οι περιορισμοί ανά σύλλογο επιβάλλονται στην εφαρμογή — «χρυσή τομή»).
-// Η λίστα αλλάζει μόνο από το console.
+// Build 2026-12-07.01 (καρτέλα «Διαχειριστές»): ο υπερ-διαχειριστής γράφει από
+// την εφαρμογή μόνο τους ρόλους "clubAdmin" και "disabled" (απενεργοποιημένος,
+// κανένα δικαίωμα), ποτέ το δικό του έγγραφο ούτε έγγραφο "admin". Οι
+// υπερ-διαχειριστές ("admin") ορίζονται ΜΟΝΟ από το Firebase console.
+// Νέα συλλογή accounts/{uid}: καταγραφή συνδέσεων (email του token), τη γράφει
+// ο ίδιος ο χρήστης και τη διαβάζει ο ίδιος και ο υπερ-διαχειριστής.
 // Ρητή απαρίθμηση διαδρομών: ό,τι δεν αναφέρεται εδώ απορρίπτεται.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -15,6 +20,12 @@ service cloud.firestore {
       return request.auth != null
         && request.auth.token.email_verified == true
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ["admin", "clubAdmin"];
+    }
+
+    function isSuper() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "admin";
     }
 
     // Μητρώο (δημόσιο μέρος), ELO, RSS feed (το διαβάζει και το /api/feed
@@ -49,11 +60,35 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
-    // Λίστα διαχειριστών: ο καθένας διαβάζει μόνο το δικό του έγγραφο·
-    // αλλάζει μόνο από το Firebase console.
+    // Λίστα διαχειριστών: ο καθένας διαβάζει το δικό του έγγραφο, ο
+    // υπερ-διαχειριστής όλα. Από την εφαρμογή γράφει μόνο ο υπερ-διαχειριστής,
+    // μόνο "clubAdmin"/"disabled", ποτέ το δικό του ούτε έγγραφο "admin"·
+    // καμία διαγραφή (απενεργοποίηση αντί για διαγραφή).
     match /users/{uid} {
-      allow read: if request.auth != null && request.auth.uid == uid;
-      allow write: if false;
+      allow get: if request.auth != null && (request.auth.uid == uid || isSuper());
+      allow list: if isSuper();
+      allow create, update: if isSuper()
+        && request.auth.uid != uid
+        && (resource == null || resource.data.role != "admin")
+        && request.resource.data.keys().hasOnly(["email", "role", "clubIds", "personId", "createdAt", "createdBy", "updatedAt", "updatedBy"])
+        && request.resource.data.role in ["clubAdmin", "disabled"]
+        && request.resource.data.clubIds is list
+        && (request.resource.data.role != "clubAdmin" || request.resource.data.clubIds.size() > 0);
+      allow delete: if false;
+    }
+
+    // Καταγραφή συνδέσεων: κάθε συνδεδεμένος γράφει το δικό του έγγραφο με το
+    // email και την επιβεβαίωσή του όπως τα λέει το token (όχι ό,τι θέλει)·
+    // το διαβάζουν ο ίδιος και ο υπερ-διαχειριστής (για ταίριασμα με παίκτη).
+    match /accounts/{uid} {
+      allow get: if request.auth != null && (request.auth.uid == uid || isSuper());
+      allow list: if isSuper();
+      allow create, update: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(["email", "emailVerified", "firstSignInAt", "lastSignInAt"])
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.emailVerified == request.auth.token.email_verified;
+      allow delete: if false;
     }
   }
 }

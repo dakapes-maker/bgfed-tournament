@@ -11,7 +11,7 @@ function fold(s) {
 /**
  * Αναζήτηση παίκτη (build 2026-11-09.02): γράφεις λίγα γράμματα, βλέπεις
  * έως 8 προτάσεις από το μητρώο· Enter ή πάτημα ανοίγει την καρτέλα.
- * players: [{ key, name }] · onOpen(key) · autoFocus · onDone() (μετά την επιλογή)
+ * players: [{ key, name, note? }] (note: γκρι ένδειξη δίπλα στο όνομα) · onOpen(key) · autoFocus · onDone() (μετά την επιλογή)
  */
 export function PlayerSearch({ players, onOpen, autoFocus = false, onDone, className = "" }) {
   const [q, setQ] = useState("");
@@ -81,6 +81,7 @@ export function PlayerSearch({ players, onOpen, autoFocus = false, onDone, class
                 onClick={() => choose(p)}
               >
                 {L.pn ? L.pn(p.name) : p.name}
+                {p.note && <span className="cal-note"> · {p.note}</span>}
               </button>
             </li>
           ))}

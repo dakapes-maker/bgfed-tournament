@@ -17,7 +17,7 @@ export function AccountMenu({ email, onSignOut }) {
 
 /** Notice under the top bar for a signed-in user who is not (yet) an
  * administrator: email not verified, no rights (with the id to send to the
- * administrator), or rights that could not be checked. */
+ * administrator), a disabled administrator account, or rights that could not be checked. */
 export function AccountNotice({ state, uid, onResend, onRefresh }) {
   const [copied, setCopied] = useState(false);
   const [sent, setSent] = useState(false);
@@ -54,6 +54,13 @@ export function AccountNotice({ state, uid, onResend, onRefresh }) {
         >
           {copied ? <><Check size={14} /> Αντιγράφηκε</> : <><Copy size={14} /> Αντιγραφή</>}
         </button>
+      </div>
+    );
+  }
+  if (state === "disabled") {
+    return (
+      <div className="notice" style={{ margin: "12px 24px", flexWrap: "wrap", gap: 8 }}>
+        <span style={{ flex: 1, minWidth: 220 }}>Ο λογαριασμός διαχειριστή σας έχει απενεργοποιηθεί. Επικοινωνήστε με τον διαχειριστή της εφαρμογής.</span>
       </div>
     );
   }

@@ -16,7 +16,11 @@ export function currentPermissionUser() {
   return CURRENT_USER;
 }
 
-/** May this user perform this action on this target? */
+/** May this user perform this action on this target?
+ * "manageAdmins" (build 2026-12-07.01, tab «Διαχειριστές»): only a super
+ * administrator, and never on their own users/{uid} (target = that uid) — the
+ * Firestore rules make the same test. Every other action: any administrator. */
 export function can(user, action, target) {
+  if (action === "manageAdmins") return !!(user && user.isSuper && target && target !== user.uid);
   return !!(user && user.isAdmin);
 }
