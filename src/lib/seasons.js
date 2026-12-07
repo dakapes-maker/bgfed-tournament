@@ -4,6 +4,25 @@ import { normalizeName, displayNameFor } from "./persons.js";
 import { DEFAULT_COMPETITION_ID } from "./competitions.js";
 import { importDateIso } from "./imports.js";
 
+/** Methods of a round result that count as «played the round» for the
+ * completion bonus (2026-12-07.03): a regular match (win or loss), a bye,
+ * a win by retirement. A retirement loss, a double retirement or a round
+ * with no result do not. */
+const PLAYED_ROUND_METHODS = new Set(["normal", "bye", "retirement_win"]);
+
+/** True when the player has a result in EVERY round 1..totalRounds of the
+ * tournament with one of the methods above and is not inactive
+ * (excludedFromTournament). No totalRounds (old callers) → false. */
+export function playedAllRounds(p, totalRounds) {
+  const n = Number(totalRounds);
+  if (!n || n < 1 || !p || p.excludedFromTournament) return false;
+  const log = p.matchLog || [];
+  const bad = new Set(log.filter((m) => !PLAYED_ROUND_METHODS.has(m.method)).map((m) => Number(m.round)));
+  const ok = new Set(log.filter((m) => PLAYED_ROUND_METHODS.has(m.method)).map((m) => Number(m.round)));
+  for (let r = 1; r <= n; r++) if (!ok.has(r) || bad.has(r)) return false;
+  return true;
+}
+
 /** A player's season entry from their match log in one tournament — the
  * one rule for every season entry (app tournaments, Recompute, imports):
  * points = every win (regular + bye + win by retirement); wins = regular
@@ -11,8 +30,11 @@ import { importDateIso } from "./imports.js";
  * the standings point, but the match itself doesn't "count" for them; a
  * retirement loss, a double retirement and every normal match do count);
  * normalMatches = matches decided on the board only (kept in the season
- * data; not used for the win % since build 2026-09-22.07). */
-export function seasonEntryFromMatchLog(p) {
+ * data; not used for the win % since build 2026-09-22.07).
+ * allRounds (2026-12-07.03) = the FACT that the player played every round
+ * (playedAllRounds); the completion bonus is a season rule, applied when the
+ * standings are computed. */
+export function seasonEntryFromMatchLog(p, totalRounds) {
   const log = p.matchLog || [];
   return {
     points: p.wins,
@@ -21,6 +43,7 @@ export function seasonEntryFromMatchLog(p) {
     bye: log.filter((m) => m.method === "bye").length,
     matches: log.filter((m) => m.method !== "bye" && m.method !== "retirement_win").length,
     normalMatches: log.filter((m) => m.method === "normal").length,
+    allRounds: playedAllRounds(p, totalRounds),
   };
 }
 
@@ -28,33 +51,47 @@ export function seasonEntryFromMatchLog(p) {
  * 2026-10-24.01), by person: { <personKey>: { name, entry } } — the same
  * rule as seasonEntryFromMatchLog, from the import's matches: normal → a
  * normal match; bye → bye; retirement / walkover → a win / loss by
- * retirement. null while the players are not all matched (personMap). */
+ * retirement. null while the players are not all matched (personMap).
+ * allRounds (2026-12-07.03): only for an import with one bracket (Swiss) —
+ * the player appears in every distinct round as a normal winner/loser, a
+ * bye or the winner of a retirement/walkover, and never as the loser of a
+ * retirement/walkover. Imports with several brackets: false for everyone. */
 export function seasonEntriesFromImport(doc) {
   const map = doc && doc.personMap;
   if (!map || (doc.players || []).some((n) => !map[n])) return null;
   const acc = {};
-  const add = (name, f) => {
+  const roundsOk = {}; // key -> Set of rounds played
+  const roundsBad = {}; // key -> true (lost by retirement/walkover)
+  const add = (name, f, round, played) => {
     const key = map[name];
     if (!key) return;
-    if (!acc[key]) acc[key] = { name, entry: { tournamentName: doc.name || "", date: importDateIso(doc.date), points: 0, wins: 0, aa: 0, bye: 0, matches: 0, normalMatches: 0 } };
+    if (!acc[key]) acc[key] = { name, entry: { tournamentName: doc.name || "", date: importDateIso(doc.date), points: 0, wins: 0, aa: 0, bye: 0, matches: 0, normalMatches: 0, allRounds: false } };
     f(acc[key].entry);
+    if (played) (roundsOk[key] = roundsOk[key] || new Set()).add(String(round));
+    else roundsBad[key] = true;
   };
   (doc.matches || []).forEach((m) => {
     const winner = m.winner || m.p1;
     if (m.method === "bye" || !m.p2) {
-      add(winner, (e) => { e.points++; e.bye++; });
+      add(winner, (e) => { e.points++; e.bye++; }, m.round, true);
       return;
     }
     const loser = winner === m.p1 ? m.p2 : m.p1;
     if (m.method === "retirement" || m.method === "walkover") {
-      add(winner, (e) => { e.points++; e.aa++; });
-      add(loser, (e) => { e.matches++; });
+      add(winner, (e) => { e.points++; e.aa++; }, m.round, true);
+      add(loser, (e) => { e.matches++; }, m.round, false);
       return;
     }
-    add(winner, (e) => { e.points++; e.wins++; e.matches++; e.normalMatches++; });
-    add(loser, (e) => { e.matches++; e.normalMatches++; });
+    add(winner, (e) => { e.points++; e.wins++; e.matches++; e.normalMatches++; }, m.round, true);
+    add(loser, (e) => { e.matches++; e.normalMatches++; }, m.round, true);
   });
-  Object.entries(acc).forEach(([key, v]) => { v.name = displayNameFor(key, v.name); });
+  const singleBracket = !Array.isArray(doc.brackets) || doc.brackets.length <= 1;
+  const allRoundIds = [...new Set((doc.matches || []).map((m) => String(m.round)))];
+  Object.entries(acc).forEach(([key, v]) => {
+    v.name = displayNameFor(key, v.name);
+    v.entry.allRounds = singleBracket && allRoundIds.length > 0 && !roundsBad[key]
+      && allRoundIds.every((r) => roundsOk[key] && roundsOk[key].has(r));
+  });
   return acc;
 }
 
@@ -62,7 +99,8 @@ export function seasonEntriesFromImport(doc) {
  * keyed by tournamentId — so a later write replaces the earlier one).
  * `opts.live`: a «live» write while the tournament runs (2026-10-19) — marks
  * the tournament in `season.live` with the time of the write (the «● Live»
- * sign of the Standings page); any other write clears that mark. */
+ * sign of the Standings page); any other write clears that mark.
+ * `opts.totalRounds`: the tournament's rounds, for the entries' allRounds. */
 export async function pushSeasonUpdate(year, tournamentId, tournamentName, date, playersList, opts = {}) {
   // Strict read: if the season cannot be read, write nothing. Writing onto
   // an empty stand-in would replace the whole season with this tournament.
@@ -76,7 +114,7 @@ export async function pushSeasonUpdate(year, tournamentId, tournamentName, date,
     const key = normalizeName(p.name);
     if (!season.players[key]) season.players[key] = { name: displayNameFor(key, p.name), entries: {} };
     season.players[key].name = displayNameFor(key, p.name); // keep the person's current name
-    season.players[key].entries[tournamentId] = { tournamentName, date, ...seasonEntryFromMatchLog(p) };
+    season.players[key].entries[tournamentId] = { tournamentName, date, ...seasonEntryFromMatchLog(p, opts.totalRounds) };
   });
   const live = { ...(season.live || {}) };
   if (opts.live) live[tournamentId] = new Date().toISOString();
@@ -88,7 +126,7 @@ export async function pushSeasonUpdate(year, tournamentId, tournamentName, date,
 }
 
 const ratio = (w, m) => (m > 0 ? w / m : null);
-const entryPct = (e) => ratio(e.wins ?? e.points ?? 0, e.matches ?? 0);
+const entryPct = (e) => ratio(e.wins ?? e.basePoints ?? e.points ?? 0, e.matches ?? 0);
 
 /** Season standings, in official order. Main order: points in the best N
  * (`total`). Tie-breaks between players with the same total, in order:
@@ -99,13 +137,21 @@ const entryPct = (e) => ratio(e.wins ?? e.points ?? 0, e.matches ?? 0);
  * is given. A tie that remains is a full tie: the name below keeps the
  * table's order stable and is NOT a criterion (never shown as one).
  * Each row gets `tie`: null, or { withNames, decidedBy, detail: { above, below } }
- * — how the row compares with its tied neighbours (decidedBy 1..4 or "full"). */
-export function computeSeasonStandings(season, bestOf, headToHead = null) {
+ * — how the row compares with its tied neighbours (decidedBy 1..4 or "full").
+ * `completionBonus` (season rule, 2026-12-07.03): extra points for every
+ * entry with allRounds — they join the entry's points (best N, total,
+ * sumAll), never its wins/matches/%. Each entry gets `bonus`, each row
+ * `bonusPoints` (the bonus inside the best N). 0 → exactly as before. */
+export function computeSeasonStandings(season, bestOf, headToHead = null, completionBonus = 0) {
+  const cb = Math.max(0, Math.round(Number(completionBonus) || 0));
   // Σ1: the name shown is the person's CURRENT name in the registry (the
   // stored copy may be older, e.g. after a rename) — no Recompute needed.
   const rows = Object.entries(season.players)
     .map(([key, p]) => {
-      const entries = Object.entries(p.entries).map(([tid, e]) => ({ tournamentId: tid, ...e }));
+      const entries = Object.entries(p.entries).map(([tid, e]) => {
+        const bonus = cb > 0 && e.allRounds ? cb : 0;
+        return { tournamentId: tid, ...e, basePoints: e.points, bonus, points: e.points + bonus };
+      });
       // Best N: on equal points, the tournament with the higher win % and
       // then the more recent one counts (deterministic, in the player's favour).
       const sorted = [...entries].sort((a, b) =>
@@ -116,7 +162,8 @@ export function computeSeasonStandings(season, bestOf, headToHead = null) {
       const countedIds = new Set(counted.map((e) => e.tournamentId));
       const total = counted.reduce((s, e) => s + e.points, 0);
       const sumAll = entries.reduce((s, e) => s + e.points, 0);
-      const normalWinsOnly = entries.reduce((s, e) => s + (e.wins ?? e.points ?? 0), 0);
+      const bonusPoints = counted.reduce((s, e) => s + e.bonus, 0);
+      const normalWinsOnly = entries.reduce((s, e) => s + (e.wins ?? e.basePoints ?? e.points ?? 0), 0);
       const totalMatches = entries.reduce((s, e) => s + (e.matches ?? 0), 0);
       // % = regular wins ÷ total matches (the same numbers already shown in
       // the Wins and Matches columns). A player who retires still has that
@@ -124,12 +171,12 @@ export function computeSeasonStandings(season, bestOf, headToHead = null) {
       // deliberately, so retiring isn't "free" for the percentage.
       const pctExact = ratio(normalWinsOnly, totalMatches);
       const pct = pctExact !== null ? Math.round(pctExact * 1000) / 10 : null;
-      const bestWins = counted.reduce((s, e) => s + (e.wins ?? e.points ?? 0), 0);
+      const bestWins = counted.reduce((s, e) => s + (e.wins ?? e.basePoints ?? e.points ?? 0), 0);
       const bestMatches = counted.reduce((s, e) => s + (e.matches ?? 0), 0);
       const pctBestExact = ratio(bestWins, bestMatches);
       const pctBest = pctBestExact !== null ? Math.round(pctBestExact * 1000) / 10 : null;
       return {
-        key, name: displayNameFor(key, p.name), entries: sorted, countedIds, total, sumAll,
+        key, name: displayNameFor(key, p.name), entries: sorted, countedIds, total, sumAll, bonusPoints,
         totalWins: normalWinsOnly, totalMatches, pct, pctExact, pctBest, pctBestExact, eventsPlayed: entries.length, tie: null,
       };
     });
@@ -253,13 +300,21 @@ export function rulesForSeason(sys, year) {
   return withZones({ ...DEFAULT_SEASON_RULES, inherited: true, from: null });
 }
 
+/** The completion bonus of a season's rules: an integer 0–5 (0 = off). */
+export function cleanCompletionBonus(v) {
+  const n = Math.round(Number(v) || 0);
+  return Math.max(0, Math.min(5, n));
+}
+
 /** The stored copy of a season's rules (what createSeason / saveSeasonRules
- * pin): best-of, cut-offs, the zones switch and the ELO weight. */
+ * pin): best-of, cut-offs, the zones switch, the ELO weight and the
+ * completion bonus. */
 export function storedRules(r, setAt) {
   const w = Number(r.eloWeight);
+  const cb = cleanCompletionBonus(r.completionBonus);
   // eloWeight (2026-12-06.01): kept only when it is not ×1, so seasons
   // without a weight store exactly what they stored before.
-  return { bestOf: r.bestOf, cutoffR32: r.cutoffR32, cutoffR48: r.cutoffR48, qualZones: !!r.qualZones, ...(w > 0 && w !== 1 ? { eloWeight: w } : {}), setAt };
+  return { bestOf: r.bestOf, cutoffR32: r.cutoffR32, cutoffR48: r.cutoffR48, qualZones: !!r.qualZones, ...(w > 0 && w !== 1 ? { eloWeight: w } : {}), ...(cb > 0 ? { completionBonus: cb } : {}), setAt };
 }
 
 /* ---- Season closing (Build 3D) ------------------------------------------

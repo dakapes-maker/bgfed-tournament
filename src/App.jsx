@@ -92,6 +92,8 @@ import { nameSkeletons, skeletonsMinDistance, sourceSurname, titleCaseName } fro
 import {
   pushSeasonUpdate,
   seasonEntryFromMatchLog,
+  playedAllRounds,
+  cleanCompletionBonus,
   seasonEntriesFromImport,
   computeSeasonStandings,
   isoToLocalYMD,
@@ -872,7 +874,7 @@ export default function TournamentManager() {
         try {
           const season = await loadSeason(sid);
           const rules = rulesForSeason(sysState, sid);
-          const rows = computeSeasonStandings(season || { players: {} }, rules.bestOf, null);
+          const rows = computeSeasonStandings(season || { players: {} }, rules.bestOf, null, rules.completionBonus);
           st[c.id] = { seasonId: sid, rules, rows: rows.slice(0, 5).map((r, i) => ({ key: r.key, name: r.name, total: r.total, rank: i + 1 })), all: rows.length };
         } catch {
           st[c.id] = { seasonId: sid, rules: rulesForSeason(sysState, sid), rows: [], all: 0 };
@@ -1041,7 +1043,7 @@ export default function TournamentManager() {
   /** A season write of this tournament's players, tried twice (saveSeason
    * honestly reports success/failure). */
   function seasonWriteJob(playersNow, live) {
-    const write = () => pushSeasonUpdate(seasonYear, tournamentId, tournamentName || "Untitled", createdAt, playersNow, { live });
+    const write = () => pushSeasonUpdate(seasonYear, tournamentId, tournamentName || "Untitled", createdAt, playersNow, { live, totalRounds });
     return async () => {
       let ok = await write();
       if (!ok) {
@@ -1747,9 +1749,10 @@ export default function TournamentManager() {
       const seasonBestOf = [];
       for (const y of years) {
         const season = await loadSeasonStrict(y);
-        const bestOfY = rulesForSeason(sysState, y).bestOf;
+        const rulesY = rulesForSeason(sysState, y);
+        const bestOfY = rulesY.bestOf;
         seasonBestOf.push(`${y}: ${bestOfY}`);
-        const standings = computeSeasonStandings(season, bestOfY, await buildSeasonHeadToHead(index, y, fetchTournamentDataStrict, null, await loadStandingsImports(y, fetchTournamentDataStrict)));
+        const standings = computeSeasonStandings(season, bestOfY, await buildSeasonHeadToHead(index, y, fetchTournamentDataStrict, null, await loadStandingsImports(y, fetchTournamentDataStrict)), rulesY.completionBonus);
         seasonPlayerCounts.push(`${y}: ${standings.length}`);
         const rows = [["Rank", "Παίκτης", "Events", `Points (best ${bestOfY})`, "Total (all events)", "Wins (regular)", "Matches", "%"]];
         standings.forEach((p, i) => rows.push([i + 1, p.name, p.eventsPlayed, p.total, p.sumAll, p.totalWins, p.totalMatches, p.pct]));
@@ -2596,7 +2599,7 @@ export default function TournamentManager() {
           const key = normalizeName(p.name);
           if (!season.players[key]) season.players[key] = { name: displayNameFor(key, p.name), entries: {} };
           season.players[key].name = displayNameFor(key, p.name);
-          season.players[key].entries[t.id] = { tournamentName: data.tournamentName, date: data.createdAt, ...seasonEntryFromMatchLog(p) };
+          season.players[key].entries[t.id] = { tournamentName: data.tournamentName, date: data.createdAt, ...seasonEntryFromMatchLog(p, data.totalRounds) };
         });
       }
     }
@@ -2754,11 +2757,12 @@ export default function TournamentManager() {
 
       // 2. Season Standings: compare with vs. without this tournament's entries.
       const seasonFull = await loadSeason(seasonYear);
-      const recapBestOf = rulesForSeason(sysState, seasonYear).bestOf;
-      const afterStandings = computeSeasonStandings(seasonFull, recapBestOf, await buildSeasonHeadToHead(archive, seasonYear, loadTournamentForDisplay, null, importDocsList));
+      const recapRules = rulesForSeason(sysState, seasonYear);
+      const recapBestOf = recapRules.bestOf;
+      const afterStandings = computeSeasonStandings(seasonFull, recapBestOf, await buildSeasonHeadToHead(archive, seasonYear, loadTournamentForDisplay, null, importDocsList), recapRules.completionBonus);
       const seasonBefore = JSON.parse(JSON.stringify(seasonFull));
       Object.values(seasonBefore.players).forEach((p) => { delete p.entries[tournamentId]; });
-      const beforeStandings = computeSeasonStandings(seasonBefore, recapBestOf, await buildSeasonHeadToHead(archive, seasonYear, loadTournamentForDisplay, tournamentId, importDocsList));
+      const beforeStandings = computeSeasonStandings(seasonBefore, recapBestOf, await buildSeasonHeadToHead(archive, seasonYear, loadTournamentForDisplay, tournamentId, importDocsList), recapRules.completionBonus);
       const beforeRank = {};
       beforeStandings.forEach((p, i) => { beforeRank[p.name] = i + 1; });
       const top5Season = afterStandings.slice(0, 5).map((p, i) => {
@@ -3267,11 +3271,11 @@ export default function TournamentManager() {
           const wins = p.matchLog.filter((m) => m.method === "normal" && m.result === "win").length;
           const matches = p.matchLog.filter((m) => m.method !== "bye" && m.method !== "retirement_win").length;
           const normalMatches = p.matchLog.filter((m) => m.method === "normal").length;
-          seasonRunning.players[key].entries[t.id] = { points: p.wins, wins, matches, normalMatches };
+          seasonRunning.players[key].entries[t.id] = { points: p.wins, wins, matches, normalMatches, allRounds: playedAllRounds(p, data.totalRounds) };
         });
         if (!h2hRunningByYear[runYear]) h2hRunningByYear[runYear] = {};
         addTournamentHeadToHead(h2hRunningByYear[runYear], tPlayers);
-        const seasonStandingsNow = computeSeasonStandings(seasonRunning, rulesForSeason(sysState, runYear).bestOf, headToHeadFrom(h2hRunningByYear[runYear]));
+        const seasonStandingsNow = computeSeasonStandings(seasonRunning, rulesForSeason(sysState, runYear).bestOf, headToHeadFrom(h2hRunningByYear[runYear]), rulesForSeason(sysState, runYear).completionBonus);
         if (seasonStandingsNow.length > 0) {
           const leaderKey = normalizeName(seasonStandingsNow[0].name);
           standingsLeaderDays[leaderKey] = (standingsLeaderDays[leaderKey] || 0) + 1;
@@ -5985,6 +5989,7 @@ export default function TournamentManager() {
     const valid =
       d &&
       Number.isInteger(Number(d.bestOf)) && Number(d.bestOf) >= 1 &&
+      Number.isInteger(Number(d.completionBonus || 0)) && Number(d.completionBonus || 0) >= 0 && Number(d.completionBonus || 0) <= 5 &&
       (!d.qualZones || (
         Number.isInteger(Number(d.cutoffR32)) && Number(d.cutoffR32) >= 1 &&
         Number.isInteger(Number(d.cutoffR48)) && Number(d.cutoffR48) >= Number(d.cutoffR32)));
@@ -5994,7 +5999,7 @@ export default function TournamentManager() {
     const feedsElo = eloRankingsFrom(sysState).some((r) => (r.competitionIds || []).includes(ruleComp));
     const weightNow = cleanEloWeight(rules.eloWeight);
     const weightOk = !d || !feedsElo || !isSuper || (Number(d.eloWeight) >= ELO_WEIGHT_MIN && Number(d.eloWeight) <= ELO_WEIGHT_MAX);
-    const startEdit = () => setRulesDraft({ year, bestOf: rules.bestOf, cutoffR32: rules.cutoffR32, cutoffR48: rules.cutoffR48, qualZones: !!rules.qualZones, eloWeight: weightNow });
+    const startEdit = () => setRulesDraft({ year, bestOf: rules.bestOf, cutoffR32: rules.cutoffR32, cutoffR48: rules.cutoffR48, qualZones: !!rules.qualZones, eloWeight: weightNow, completionBonus: cleanCompletionBonus(rules.completionBonus) });
     return (
       <div className="control-sub-card">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -6013,6 +6018,12 @@ export default function TournamentManager() {
                 ? <> 1η θέση: Παίκτης της Χρονιάς και πρόκριση στους 32 · θέσεις 2–{rules.cutoffR32}: πρόκριση στους 32 · θέσεις {rules.cutoffR32 + 1}–{rules.cutoffR48}: πρόκριση στους 48.</>
                 : <> Χωρίς ζώνες πρόκρισης.</>}
             </p>
+            {cleanCompletionBonus(rules.completionBonus) > 0 && (
+              <p style={{ margin: "4px 0 0 0", fontSize: 14 }}>
+                Μπόνους ολοκλήρωσης: <strong>+{cleanCompletionBonus(rules.completionBonus)}</strong>
+                <span style={{ color: "var(--muted)" }}> {cleanCompletionBonus(rules.completionBonus) === 1 ? "πόντος" : "πόντοι"} σε όποιον παίξει σε όλους τους γύρους του τουρνουά</span>
+              </p>
+            )}
             {feedsElo && (
               <p style={{ margin: "4px 0 0 0", fontSize: 14 }}>
                 Βαρύτητα ELO: <strong>{eloWeightLabel(weightNow) || "×1"}</strong>
@@ -6036,6 +6047,10 @@ export default function TournamentManager() {
               <div style={{ width: 150 }}>
                 <label>Καλύτερα αποτελέσματα</label>
                 <input type="number" min={1} value={d.bestOf} onChange={(e) => setRulesDraft({ ...d, bestOf: e.target.value })} />
+              </div>
+              <div style={{ width: 170 }}>
+                <label title="+N πόντοι σε όποιον παίξει σε όλους τους γύρους του τουρνουά (0 = χωρίς μπόνους)">Μπόνους ολοκλήρωσης</label>
+                <input type="number" min={0} max={5} step={1} value={d.completionBonus ?? 0} onChange={(e) => setRulesDraft({ ...d, completionBonus: e.target.value })} />
               </div>
               <div style={{ width: 170, alignSelf: "flex-end", paddingBottom: 10 }}>
                 <label style={{ display: "inline-flex", gap: 6, alignItems: "center", cursor: "pointer" }}>
@@ -6067,7 +6082,10 @@ export default function TournamentManager() {
               </div>
             )}
             {!weightOk && <p className="field-warning">Βαρύτητα ELO από {ELO_WEIGHT_MIN} έως {ELO_WEIGHT_MAX}.</p>}
-            {!valid && <p className="field-warning">{d.qualZones ? "Ακέραιοι ≥ 1, και η θέση για τους 48 όχι μικρότερη από τη θέση για τους 32." : "Ακέραιος ≥ 1."}</p>}
+            <p style={{ fontSize: 13, color: "var(--muted)", margin: "6px 0 0 0" }}>
+              Μπόνους ολοκλήρωσης: +N πόντοι στη Βαθμολογία σε όποιον παίξει σε όλους τους γύρους του τουρνουά (κανονικός αγώνας, bye ή νίκη με Α.Α.· όχι ήττα με Α.Α.). Μετράει στους πόντους, όχι στις νίκες ή στο ποσοστό. 0 = χωρίς μπόνους. Αλλαγή του αριθμού δεν χρειάζεται Recompute· αποτελέσματα γραμμένα πριν από το build 2026-12-07.03 το παίρνουν μετά από ένα Recompute Βαθμολογίας.
+            </p>
+            {!valid && <p className="field-warning">{Number(d.completionBonus || 0) < 0 || Number(d.completionBonus || 0) > 5 || !Number.isInteger(Number(d.completionBonus || 0)) ? "Μπόνους ολοκλήρωσης: ακέραιος από 0 έως 5." : d.qualZones ? "Ακέραιοι ≥ 1, και η θέση για τους 48 όχι μικρότερη από τη θέση για τους 32." : "Ακέραιος ≥ 1."}</p>}
             {d.qualZones && <p style={{ fontSize: 13, color: "var(--muted)", margin: "6px 0 0 0" }}>Με ζώνες πρόκρισης η Βαθμολογία χρωματίζει τις θέσεις: 1η Παίκτης της Χρονιάς, μετά πρόκριση στους 32 και στους 48 (κανόνας της Τελικής Φάσης της Ομοσπονδίας).</p>}
             <p style={{ fontSize: 13, color: "var(--muted)", margin: "8px 0 0 0" }}>
               Αφορά μόνο τη σεζόν {sn(year)}. Οι άλλες σεζόν δεν αλλάζουν. Δεν χρειάζεται Recompute: η Βαθμολογία υπολογίζεται αμέσως με τους νέους κανόνες.
@@ -6097,6 +6115,9 @@ export default function TournamentManager() {
     const prevWeight = eloWeightOf(sysState, year);
     const newWeight = cleanEloWeight(rulesDraft.eloWeight ?? prevWeight);
     if (newWeight !== 1) next.eloWeight = newWeight;
+    // Completion bonus (2026-12-07.03): kept only when > 0 (storedRules).
+    const bonus = cleanCompletionBonus(rulesDraft.completionBonus);
+    if (bonus > 0) next.completionBonus = bonus;
     // Pin the rules of every earlier season that is still only inheriting,
     // so that rules set for this season can never change a past one.
     const all = { ...(sysState.seasonRules || {}) };
@@ -6426,6 +6447,7 @@ export default function TournamentManager() {
         .elo-club-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; position: relative; top: -1px; }
         .entry-breakdown { display: flex; gap: 10px; align-items: center; font-size: 12px; color: var(--muted); }
         .entry-breakdown strong { color: var(--ink); font-size: 13px; }
+        .entry-breakdown .st-bonus { color: var(--muted); font-weight: 400; font-style: italic; }
 
         .finance-summary { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
         .finance-stat { flex: 1; min-width: 120px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
@@ -7386,7 +7408,7 @@ export default function TournamentManager() {
         };
         const rules = rulesForSeason(sysState, seasonBrowseYear);
         const loading = seasonDataYear !== seasonBrowseYear || seasonH2H.year !== seasonBrowseYear;
-        const seasonStandings = loading ? [] : computeSeasonStandings(seasonData, rules.bestOf, seasonH2H.year === seasonBrowseYear ? seasonH2H.fn : null);
+        const seasonStandings = loading ? [] : computeSeasonStandings(seasonData, rules.bestOf, seasonH2H.year === seasonBrowseYear ? seasonH2H.fn : null, rules.completionBonus);
         const hasRows = seasonStandings.length > 0;
         const zones = hasRows && rules.qualZones;
         const qual = { roundA: 32, cutoffA: rules.cutoffR32, roundB: 48, cutoffB: rules.cutoffR48 };
@@ -7436,6 +7458,7 @@ export default function TournamentManager() {
                 definitions={L.stDefs(rules.bestOf)}
                 closing={L.stHowTo}
               >
+                {rules.completionBonus > 0 && <p>{L.stBonusNotice(rules.completionBonus)}</p>}
                 {seasonH2H.failed && <p>{L.stH2hFailed}</p>}
               </CriteriaNotice>
             )}
@@ -7552,6 +7575,7 @@ export default function TournamentManager() {
                                           <span>M {e.matches}</span>
                                         </>
                                       )}
+                                      {e.bonus > 0 && <span className="st-bonus" title={L.stBonusTitle}>{L.stBonusEntry(e.bonus)}</span>}
                                       <strong>{e.points} pts</strong>
                                     </span>
                                   </div>
