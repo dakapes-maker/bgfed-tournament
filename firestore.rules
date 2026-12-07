@@ -12,6 +12,11 @@ rules_version = '2';
 // υπερ-διαχειριστές ("admin") ορίζονται ΜΟΝΟ από το Firebase console.
 // Νέα συλλογή accounts/{uid}: καταγραφή συνδέσεων (email του token), τη γράφει
 // ο ίδιος ο χρήστης και τη διαβάζει ο ίδιος και ο υπερ-διαχειριστής.
+// Build 2026-12-07.02: νέα ιδιωτική συλλογή adminRequests/{uid} (αίτημα
+// πρόσβασης διαχειριστή συλλόγου, ένα ανά λογαριασμό). Ο χρήστης, με
+// επιβεβαιωμένο email, γράφει μόνο το δικό του, με το email του token και
+// status "pending"· ο υπερ-διαχειριστής το διαβάζει και αλλάζει μόνο τα
+// status ("approved"/"rejected"), decidedAt, decidedBy. Καμία διαγραφή.
 // Ρητή απαρίθμηση διαδρομών: ό,τι δεν αναφέρεται εδώ απορρίπτεται.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -89,6 +94,36 @@ service cloud.firestore {
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.emailVerified == request.auth.token.email_verified;
       allow delete: if false;
+    }
+
+    // Αιτήματα πρόσβασης διαχειριστή (build 2026-12-07.02). Νέο αίτημα
+    // αντικαθιστά το προηγούμενο (πάλι "pending", χωρίς απόφαση)· η απόφαση
+    // είναι μόνο του υπερ-διαχειριστή και δεν αγγίζει τα στοιχεία του αιτήματος.
+    match /adminRequests/{uid} {
+      allow get: if request.auth != null && (request.auth.uid == uid || isSuper());
+      allow list: if isSuper();
+      allow create: if ownPendingRequest(uid);
+      allow update: if ownPendingRequest(uid)
+        || (isSuper()
+          && request.auth.uid != uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "decidedAt", "decidedBy"])
+          && request.resource.data.status in ["approved", "rejected"]);
+      allow delete: if false;
+    }
+
+    function ownPendingRequest(uid) {
+      let d = request.resource.data;
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.email_verified == true
+        && d.keys().hasOnly(["email", "clubId", "personId", "note", "status", "createdAt", "decidedAt", "decidedBy"])
+        && d.email == request.auth.token.email
+        && d.status == "pending"
+        && d.clubId is string && d.clubId.size() > 0
+        && d.note is string && d.note.size() <= 300
+        && d.get("decidedAt", null) == null
+        && d.get("decidedBy", null) == null
+        && (d.get("personId", null) == null || d.personId is string);
     }
   }
 }

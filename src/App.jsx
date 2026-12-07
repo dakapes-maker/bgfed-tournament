@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo, useSyncExternalStore } from "react";
+import React, { useState, useRef, useEffect, useMemo, useCallback, useSyncExternalStore } from "react";
 import {
   Trophy,
   Plus,
@@ -39,6 +39,10 @@ import {
   listAccountsStrict,
   listAdminUsersStrict,
   saveAdminUser,
+  loadMyAdminRequestStrict,
+  submitAdminRequest,
+  listAdminRequestsStrict,
+  decideAdminRequest,
   loadContactsStrict,
   saveContacts,
   saveRegistry,
@@ -191,6 +195,7 @@ import { mergeContacts, stripPrivate, splitRegistry } from "./lib/privateContact
 import { LoginDialog } from "./components/LoginDialog.jsx";
 import { AccountMenu, AccountNotice } from "./components/AccountMenu.jsx";
 import { AdminUsersPanel } from "./components/AdminUsersPanel.jsx";
+import { pendingCount } from "./lib/adminRequests.js";
 
 /* ---------------------------------------------------------------------- */
 /* Component                                                              */
@@ -260,6 +265,9 @@ export default function TournamentManager() {
   const [adminClubIds, setAdminClubIds] = useState([]); // 5C: clubs of a club administrator
   const [adminDataReady, setAdminDataReady] = useState(false); // private contacts joined into the registry
   const [showLogin, setShowLogin] = useState(false);
+  // Build 2026-12-07.02: pending access requests (super administrator only),
+  // for the badge on «Διαχείριση» and on the tab «Διαχειριστές».
+  const [pendingAdminRequests, setPendingAdminRequests] = useState(0);
   // 5C: «admin» = super administrator (everything); «clubAdmin» = administrator
   // of the clubs in users/{uid}.clubIds. isAdminAny: any administrator; the
   // context-aware isAdmin used by the screens is defined further down.
@@ -426,6 +434,20 @@ export default function TournamentManager() {
       return false;
     }
     const ok = await saveAdminUser(uid, data);
+    if (!ok) reportSaveFailure(label);
+    return !!ok;
+  }
+
+  // Access requests (build 2026-12-07.02): the super administrator marks a
+  // request approved/rejected; blocked like every other write when start-up
+  // reads failed; failures go to the red box.
+  async function decideAdminRequestChecked(uid, status, what) {
+    const label = what || "Αίτημα πρόσβασης";
+    if (writesBlockedRef.current) {
+      reportSaveFailure(`${label} — δεν επιχειρήθηκε, γιατί η βάση δεν διαβάστηκε σωστά στην εκκίνηση`);
+      return false;
+    }
+    const ok = await decideAdminRequest(uid, status);
     if (!ok) reportSaveFailure(label);
     return !!ok;
   }
@@ -630,6 +652,20 @@ export default function TournamentManager() {
   useEffect(() => {
     setPermissionUser(authUser ? { uid: authUser.uid, email: authUser.email, isAdmin: isAdminAny, isSuper, clubIds: adminClubIds } : null);
   }, [authUser, isAdminAny, isSuper, adminClubIds]);
+
+  // Build 2026-12-07.02: the number of pending access requests, read once per
+  // visit when the user turns out to be a super administrator (nobody else
+  // reads the list). A failed read shows no badge and no error, only a warning.
+  const adminRequestsLoadedRef = useRef(false);
+  useEffect(() => {
+    if (!isSuper || adminRequestsLoadedRef.current) return;
+    adminRequestsLoadedRef.current = true;
+    listAdminRequestsStrict().then(
+      (list) => setPendingAdminRequests(pendingCount(list)),
+      (e) => console.warn("Δεν διαβάστηκαν τα αιτήματα πρόσβασης:", e?.code || e)
+    );
+  }, [isSuper]);
+  const onAdminRequestsChanged = useCallback((list) => setPendingAdminRequests(pendingCount(list)), []);
 
   // 5C: a club administrator has only the «Διοργανώσεις» page of Διαχείριση.
   useEffect(() => {
@@ -6784,7 +6820,7 @@ export default function TournamentManager() {
               ]}
               admin={isAdminAny ? [
                 { key: "players", label: L.navPlayers, onClick: goPlayers },
-                { key: "control", label: L.navControl, onClick: goControl, primary: true },
+                { key: "control", label: L.navControl, onClick: goControl, primary: true, badge: isSuper ? pendingAdminRequests : 0 },
               ] : []}
               players={searchPlayers}
               onOpenPlayer={(key) => { if (registry.players?.[key]) openPlayerDetail(key); }}
@@ -6816,7 +6852,7 @@ export default function TournamentManager() {
                 { key: "about", label: L.navAbout, icon: Info, onClick: goAbout, dot: hasUnseenUpdate },
                 ...(isAdminAny ? [
                   { key: "players", label: L.navPlayers, icon: Users, onClick: goPlayers },
-                  { key: "control", label: L.navControl, icon: Lock, onClick: goControl },
+                  { key: "control", label: L.navControl, icon: Lock, onClick: goControl, badge: isSuper ? pendingAdminRequests : 0 },
                 ] : []),
                 { key: "lang", label: lang === "el" ? "English" : "Ελληνικά", icon: Globe, onClick: toggleLang },
               ]}
@@ -6832,6 +6868,11 @@ export default function TournamentManager() {
         <AccountNotice
           state={authRights}
           uid={authUser.uid}
+          email={authUser.email}
+          registry={registry}
+          clubs={clubsFrom(sysState)}
+          loadMyRequest={loadMyAdminRequestStrict}
+          submitRequest={submitAdminRequest}
           onResend={resendVerification}
           onRefresh={refreshVerification}
         />
@@ -8349,7 +8390,7 @@ export default function TournamentManager() {
               {isSuper && <button className={`tab ${controlTab === "data" ? "active" : ""}`} onClick={() => setControlTab("data")}>Δεδομένα</button>}
               {isSuper && <button className={`tab ${controlTab === "backup" ? "active" : ""}`} onClick={() => setControlTab("backup")}>Backup</button>}
               {isSuper && <button className={`tab ${controlTab === "settings" ? "active" : ""}`} onClick={() => setControlTab("settings")}>Ρυθμίσεις</button>}
-              {isSuper && <button className={`tab ${controlTab === "admins" ? "active" : ""}`} onClick={() => setControlTab("admins")}>Διαχειριστές</button>}
+              {isSuper && <button className={`tab ${controlTab === "admins" ? "active" : ""}`} onClick={() => setControlTab("admins")}>Διαχειριστές{pendingAdminRequests > 0 && <span className="nav-badge" title="Αιτήματα σε αναμονή">{pendingAdminRequests}</span>}</button>}
               {isSuper && <button className={`tab ${controlTab === "imports" ? "active" : ""}`} onClick={() => { setControlTab("imports"); if (importsList === null) loadImportsList(); }}>Εισαγωγές</button>}
             </div>
 
@@ -8720,6 +8761,9 @@ export default function TournamentManager() {
                 loadAccounts={listAccountsStrict}
                 loadUserStrict={loadUserDocStrict}
                 save={saveAdminUserChecked}
+                loadRequests={listAdminRequestsStrict}
+                decideRequest={decideAdminRequestChecked}
+                onRequestsChanged={onAdminRequestsChanged}
                 onOpenPlayer={openPlayerDetail}
                 showToast={showToast}
               />

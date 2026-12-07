@@ -4,12 +4,12 @@ import { useEffect, useState } from "react";
 /**
  * Κάτω μπάρα πλοήγησης στο κινητό (build 2026-11-09.02· ορατή μόνο σε
  * στενή οθόνη, βλ. styles/nav.js). Στη θέση του παλιού μενού ☰.
- * items: [{ key, label, icon, onClick, liveDot? }] · active · more: [{ key, label, icon, onClick, dot? }]
+ * items: [{ key, label, icon, onClick, liveDot? }] · active · more: [{ key, label, icon, onClick, dot?, badge? }]
  */
 export function BottomNav({ items, active, more, moreLabel, moreIcon: MoreIcon }) {
   const [open, setOpen] = useState(false);
   const L = useL();
-  const moreDot = more.some((m) => m.dot);
+  const moreDot = more.some((m) => m.dot || m.badge > 0);
   const moreActive = more.some((m) => m.key === active);
 
   useEffect(() => {
@@ -48,6 +48,7 @@ export function BottomNav({ items, active, more, moreLabel, moreIcon: MoreIcon }
               <button key={m.key} type="button" role="menuitem" className={"more-sheet-item" + (active === m.key ? " active" : "")} onClick={() => go(m.onClick)}>
                 <Icon size={20} aria-hidden="true" /> {m.label}
                 {m.dot && <span className="topbar-dot more-sheet-dot" />}
+                {m.badge > 0 && <span className="nav-badge">{m.badge}</span>}
               </button>
             );
           })}

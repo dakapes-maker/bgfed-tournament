@@ -21,7 +21,7 @@ export function BrandMark({ size = 34 }) {
  * Σε στενή οθόνη (styles/nav.js) τα links και η γλώσσα πάνε στην κάτω μπάρα
  * (BottomNav)· η αναζήτηση ανοίγει από τον φακό σε όλο το πλάτος.
  *
- * links / admin: [{ key, label, onClick, dot?, liveDot? }] · active · players: [{ key, name }]
+ * links / admin: [{ key, label, onClick, dot?, liveDot?, badge? (admin: αριθμός, π.χ. αιτήματα πρόσβασης) }] · active · players: [{ key, name }]
  */
 export function TopBar({ title, buildVersion, onBack, onHome, links, admin = [], active, langLabel, onToggleLang, right, players, onOpenPlayer }) {
   const [searchOpen, setSearchOpen] = useState(false);
@@ -72,6 +72,7 @@ export function TopBar({ title, buildVersion, onBack, onHome, links, admin = [],
             onClick={it.onClick}
           >
             {it.label}
+            {it.badge > 0 && <span className="nav-badge" aria-label={`(${it.badge})`}>{it.badge}</span>}
           </button>
         ))}
         <button type="button" className="btn-ghost topbar-lang" onClick={onToggleLang} title="Switch language">

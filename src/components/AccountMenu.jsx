@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { LogOut, Copy, Check } from "lucide-react";
+import { LogOut } from "lucide-react";
+import { AccessRequest } from "./AccessRequest.jsx";
 
 /** Signed-in user in the top bar: email and «Αποσύνδεση». */
 export function AccountMenu({ email, onSignOut }) {
@@ -16,10 +17,10 @@ export function AccountMenu({ email, onSignOut }) {
 }
 
 /** Notice under the top bar for a signed-in user who is not (yet) an
- * administrator: email not verified, no rights (with the id to send to the
- * administrator), a disabled administrator account, or rights that could not be checked. */
-export function AccountNotice({ state, uid, onResend, onRefresh }) {
-  const [copied, setCopied] = useState(false);
+ * administrator: email not verified, no rights (with the access request,
+ * build 2026-12-07.02 — components/AccessRequest.jsx), a disabled
+ * administrator account, or rights that could not be checked. */
+export function AccountNotice({ state, uid, email, registry, clubs, loadMyRequest, submitRequest, onResend, onRefresh }) {
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
   if (state === "unverified") {
@@ -36,26 +37,9 @@ export function AccountNotice({ state, uid, onResend, onRefresh }) {
     );
   }
   if (state === "none") {
-    return (
-      <div className="notice" style={{ margin: "12px 24px", flexWrap: "wrap", gap: 8 }}>
-        <span style={{ flex: 1, minWidth: 220 }}>
-          Δεν έχετε δικαιώματα διαχειριστή. Στείλτε αυτό το αναγνωριστικό στον διαχειριστή της εφαρμογής:{" "}
-          <code style={{ userSelect: "all", fontWeight: 700 }} data-testid="account-uid">{uid}</code>
-        </span>
-        <button
-          className="btn-secondary"
-          onClick={() => {
-            try {
-              navigator.clipboard.writeText(uid).then(() => setCopied(true), () => {});
-            } catch {
-              /* copying is a convenience; the id stays selectable */
-            }
-          }}
-        >
-          {copied ? <><Check size={14} /> Αντιγράφηκε</> : <><Copy size={14} /> Αντιγραφή</>}
-        </button>
-      </div>
-    );
+    // Build 2026-12-07.02: the user asks for access from here (the uid stays,
+    // small and grey, as a fallback).
+    return <AccessRequest uid={uid} email={email} registry={registry} clubs={clubs} loadMine={loadMyRequest} submit={submitRequest} />;
   }
   if (state === "disabled") {
     return (

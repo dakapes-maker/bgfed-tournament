@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   setDoc,
+  updateDoc,
   deleteDoc,
   collection,
   getDocs,
@@ -164,6 +165,62 @@ export async function saveAdminUser(uid, data) {
   if (!can(currentPermissionUser(), "manageAdmins", uid)) return false;
   try {
     await setDoc(doc(db, "users", uid), data);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* Build 2026-12-07.02: access requests. adminRequests/{uid} = { email,
+ * clubId, personId (proposal from the public registry, or null), note,
+ * status: "pending" | "approved" | "rejected", createdAt, decidedAt,
+ * decidedBy } — one per account; a new request replaces the previous one. */
+
+/** Strict: the user's own access request, or null when there is none;
+ * THROWS when the read failed. */
+export async function loadMyAdminRequestStrict(uid) {
+  return await getDocDataStrict("adminRequests", uid);
+}
+
+/** Writes the signed-in user's own request (status "pending", no decision),
+ * replacing any previous one. Deliberately NOT through can(): it is not an
+ * administrator's write but a user's request about themselves (like
+ * recordAccountSignIn) — the rules accept it only for their own uid, with a
+ * verified email and the email of the token. Returns true/false. */
+export async function submitAdminRequest(uid, { clubId, personId, note }, tokenEmail) {
+  if (!uid || !tokenEmail || !clubId) return false;
+  try {
+    await setDoc(doc(db, "adminRequests", uid), {
+      email: tokenEmail,
+      clubId: String(clubId),
+      personId: personId || null,
+      note: String(note || "").slice(0, 300),
+      status: "pending",
+      createdAt: new Date().toISOString(),
+      decidedAt: null,
+      decidedBy: null,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Strict: every access request [{ uid, ...data }] (super administrator
+ * only — the rules refuse everyone else); THROWS on failure. */
+export async function listAdminRequestsStrict() {
+  const snap = await getDocs(collection(db, "adminRequests"));
+  return snap.docs.map((d) => ({ uid: d.id, ...d.data() }));
+}
+
+/** Marks a request "approved" or "rejected": writes ONLY status, decidedAt,
+ * decidedBy (updateDoc — the request itself is untouched). Through
+ * can(user, "manageAdmins", uid). Returns true/false. */
+export async function decideAdminRequest(uid, status) {
+  const user = currentPermissionUser();
+  if (!can(user, "manageAdmins", uid) || !["approved", "rejected"].includes(status)) return false;
+  try {
+    await updateDoc(doc(db, "adminRequests", uid), { status, decidedAt: new Date().toISOString(), decidedBy: user.email || "" });
     return true;
   } catch {
     return false;
