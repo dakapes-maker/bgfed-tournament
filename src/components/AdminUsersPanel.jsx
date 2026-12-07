@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Copy, Plus, RefreshCw } from "lucide-react";
+import { REQUEST_STATUS_LABELS, olderRequests, pendingRequests } from "../lib/adminRequests.js";
 import { ConfirmDialog } from "./ConfirmDialog.jsx";
 import { PlayerSearch } from "./PlayerSearch.jsx";
 import { formatDate } from "../lib/utils.js";
@@ -28,24 +29,39 @@ import {
  * me { uid, email }, loadUsers() / loadAccounts() / loadUserStrict(uid)
  * (αυστηρές: πετάνε σε αποτυχία), save(uid, doc) → true/false (αναφέρει μόνο
  * του την αποτυχία), onOpenPlayer(key), showToast(msg).
+ *
+ * Build 2026-12-07.02 — αιτήματα πρόσβασης: loadRequests() (αυστηρή),
+ * decideRequest(uid, status) → true/false (αναφέρει μόνο του την αποτυχία),
+ * onRequestsChanged(requests) (για την ένδειξη πλήθους στη Διαχείριση).
+ * «Έγκριση» = η ροή «Νέος διαχειριστής συλλόγου» προσυμπληρωμένη· πρώτα το
+ * users/{uid} και, μόνο αν πετύχει, η σήμανση του αιτήματος.
  */
-export function AdminUsersPanel({ registry, clubs, me, loadUsers, loadAccounts, loadUserStrict, save, onOpenPlayer, showToast }) {
+export function AdminUsersPanel({ registry, clubs, me, loadUsers, loadAccounts, loadUserStrict, save, loadRequests, decideRequest, onRequestsChanged, onOpenPlayer, showToast }) {
   const [data, setData] = useState({ status: "loading", users: [], accounts: [] });
   const [busy, setBusy] = useState(false);
   const [clubsEdit, setClubsEdit] = useState(null); // { uid, clubIds, reactivate }
   const [confirmDisable, setConfirmDisable] = useState(null); // users row
   const [linking, setLinking] = useState(null); // uid of a row without personId
-  const [adding, setAdding] = useState(null); // { personKey, accountUid, fromRecent, clubIds }
+  const [adding, setAdding] = useState(null); // { personKey, accountUid, clubIds, request? }
+  const [reqs, setReqs] = useState({ status: "loading", list: [] }); // access requests (2026-12-07.02)
+  const [confirmReject, setConfirmReject] = useState(null); // request row
+  const [olderOpen, setOlderOpen] = useState(false);
 
+  // Requests are read on their own: a failure there does not block the table.
   const reload = useCallback(async () => {
     setData((d) => ({ ...d, status: "loading" }));
+    const reqsP = loadRequests ? loadRequests().then(
+      (list) => { setReqs({ status: "ready", list }); if (onRequestsChanged) onRequestsChanged(list); },
+      (e) => setReqs({ status: "error", list: [], error: e?.code || String(e?.message || e) })
+    ) : Promise.resolve();
     try {
       const [users, accounts] = await Promise.all([loadUsers(), loadAccounts()]);
       setData({ status: "ready", users, accounts });
     } catch (e) {
       setData({ status: "error", users: [], accounts: [], error: e?.code || String(e?.message || e) });
     }
-  }, [loadUsers, loadAccounts]);
+    await reqsP;
+  }, [loadUsers, loadAccounts, loadRequests, onRequestsChanged]);
 
   useEffect(() => { reload(); }, [reload]);
 
@@ -100,9 +116,27 @@ export function AdminUsersPanel({ registry, clubs, me, loadUsers, loadAccounts, 
     }
   }
 
+  /** The sign-in account of the «Νέος διαχειριστής» form: from accounts, or —
+   * when approving a request — the requester (uid/email of the request). */
+  function addingAccount() {
+    if (!adding) return null;
+    const a = data.accounts.find((x) => x.uid === adding.accountUid);
+    if (a) return a;
+    if (adding.request && adding.request.uid === adding.accountUid) return { uid: adding.request.uid, email: adding.request.email };
+    return null;
+  }
+
+  /** Marks a request decided; on failure (already reported by decideRequest)
+   * a toast. Returns true/false. */
+  async function markRequest(req, status, failMsg) {
+    const ok = await decideRequest(req.uid, status, `Αίτημα πρόσβασης ${req.email || req.uid} — ${REQUEST_STATUS_LABELS[status]}`);
+    if (!ok) showToast(failMsg || "Το αίτημα δεν ενημερώθηκε. Δοκίμασε ξανά.");
+    return ok;
+  }
+
   async function saveNewAdmin() {
     if (busy || !adding) return;
-    const account = data.accounts.find((a) => a.uid === adding.accountUid);
+    const account = addingAccount();
     if (!account || !adding.personKey || adding.clubIds.length === 0) return;
     setBusy(true);
     try {
@@ -118,7 +152,9 @@ export function AdminUsersPanel({ registry, clubs, me, loadUsers, loadAccounts, 
         return;
       }
       if (current) {
-        showToast("Ο λογαριασμός υπάρχει ήδη στους διαχειριστές· άλλαξέ τον από τον πίνακα.");
+        showToast(adding.request
+          ? "Ο λογαριασμός υπάρχει ήδη στους διαχειριστές· άλλαξέ τον από τον πίνακα και σημείωσε το αίτημα ως εγκεκριμένο."
+          : "Ο λογαριασμός υπάρχει ήδη στους διαχειριστές· άλλαξέ τον από τον πίνακα.");
         setAdding(null);
         await reload();
         return;
@@ -126,7 +162,12 @@ export function AdminUsersPanel({ registry, clubs, me, loadUsers, loadAccounts, 
       const docData = newClubAdminDoc({ email: account.email, clubIds: adding.clubIds, personId: adding.personKey, by: me.email });
       const ok = await save(account.uid, docData, `Νέος διαχειριστής συλλόγου (${account.email})`);
       if (ok) {
-        showToast("Ο διαχειριστής συλλόγου προστέθηκε. Ισχύει όταν ανανεώσει τη σελίδα.");
+        if (adding.request) {
+          const marked = await markRequest(adding.request, "approved", "Ο διαχειριστής προστέθηκε, αλλά το αίτημα δεν σημειώθηκε ως εγκεκριμένο — ξαναδοκίμασε από τη λίστα.");
+          if (marked) showToast("Το αίτημα εγκρίθηκε· ο διαχειριστής συλλόγου προστέθηκε. Ισχύει όταν ανανεώσει τη σελίδα.");
+        } else {
+          showToast("Ο διαχειριστής συλλόγου προστέθηκε. Ισχύει όταν ανανεώσει τη σελίδα.");
+        }
         setAdding(null);
       }
       await reload();
@@ -177,18 +218,20 @@ export function AdminUsersPanel({ registry, clubs, me, loadUsers, loadAccounts, 
     const email = person?.email || "";
     const match = person ? matchAccountsForEmail(email, data.accounts) : null;
     const recent = recentAccounts(data.accounts, data.users);
-    const chosen = data.accounts.find((a) => a.uid === adding.accountUid);
+    const request = adding.request || null;
+    const chosen = addingAccount();
     const mismatch = chosen && normEmail(chosen.email) !== normEmail(email);
     const existing = adding.personKey ? adminByPerson[adding.personKey] : null;
     const pickPerson = (key) => {
       const p = registry?.players?.[key];
+      if (request) { setAdding({ ...adding, personKey: key }); return; } // account and clubs come from the request
       const m = matchAccountsForEmail(p?.email, data.accounts);
       const own = p?.clubId && clubOptions.some((c) => c.id === p.clubId) ? [p.clubId] : [];
       setAdding({ personKey: key, accountUid: m.matches.length === 1 ? m.matches[0].uid : null, clubIds: own });
     };
     return (
       <div className="control-sub-card" style={{ marginTop: 14 }}>
-        <strong>Νέος διαχειριστής συλλόγου</strong>
+        <strong>{request ? `Έγκριση αιτήματος — ${request.email}` : "Νέος διαχειριστής συλλόγου"}</strong>
         <p className="control-sub" style={{ marginTop: 6 }}>1. Παίκτης από το μητρώο</p>
         {!person ? (
           <PlayerSearch players={searchPlayers} onOpen={pickPerson} autoFocus />
@@ -197,7 +240,7 @@ export function AdminUsersPanel({ registry, clubs, me, loadUsers, loadAccounts, 
             <strong>{person.name}</strong>
             {person.clubId && <span className="cal-note"> · {clubName(person.clubId) || person.clubId}</span>}
             <span className="cal-note"> · email: {email || "—"}</span>
-            <button className="btn-ghost" style={{ marginLeft: 8 }} onClick={() => setAdding({ personKey: null, accountUid: null, clubIds: [] })}>Αλλαγή</button>
+            <button className="btn-ghost" style={{ marginLeft: 8 }} onClick={() => setAdding(request ? { ...adding, personKey: null } : { personKey: null, accountUid: null, clubIds: [] })}>Αλλαγή</button>
             {existing && <p className="field-warning">Ο παίκτης είναι ήδη διαχειριστής ({ROLE_LABELS[existing.role] || existing.role}) — άλλαξέ τον από τον πίνακα.</p>}
           </div>
         )}
@@ -205,6 +248,12 @@ export function AdminUsersPanel({ registry, clubs, me, loadUsers, loadAccounts, 
         {person && !existing && (
           <>
             <p className="control-sub" style={{ marginTop: 12 }}>2. Λογαριασμός σύνδεσης</p>
+            {request ? (
+              <p style={{ fontSize: 14, margin: "4px 0" }}>
+                Ο λογαριασμός του αιτήματος: <strong>{request.email}</strong>
+                {accountOf(request.uid)?.lastSignInAt && <>, τελευταία σύνδεση {formatDate(accountOf(request.uid).lastSignInAt)}</>}, UID <code>{shortUid(request.uid)}</code>
+              </p>
+            ) : (<>
             {match.status === "found" && match.matches.length === 1 && (
               <p style={{ fontSize: 14, margin: "4px 0" }}>
                 ✓ Βρέθηκε λογαριασμός: <strong>{match.matches[0].email}</strong>, τελευταία σύνδεση {formatDate(match.matches[0].lastSignInAt) || "—"}, UID <code>{shortUid(match.matches[0].uid)}</code>
@@ -243,6 +292,7 @@ export function AdminUsersPanel({ registry, clubs, me, loadUsers, loadAccounts, 
                 )}
               </>
             )}
+            </>)}
             {mismatch && <p className="field-warning" style={{ background: "#fff6d6", padding: "6px 8px", borderRadius: 6 }}>⚠ Το email του λογαριασμού διαφέρει από το email του παίκτη στο μητρώο.</p>}
 
             <p className="control-sub" style={{ marginTop: 12 }}>3. Σύλλογοι (τουλάχιστον ένας)</p>
@@ -260,12 +310,88 @@ export function AdminUsersPanel({ registry, clubs, me, loadUsers, loadAccounts, 
     );
   }
 
+  // ---- Αιτήματα πρόσβασης (build 2026-12-07.02) ------------------------
+  function requestRow(r, decided) {
+    const person = r.personId ? registry?.players?.[r.personId] : null;
+    const already = data.users.find((u) => u.uid === r.uid);
+    const startApprove = () => setAdding({
+      personKey: person ? r.personId : null,
+      accountUid: r.uid,
+      clubIds: r.clubId ? [r.clubId] : [],
+      request: r,
+    });
+    return (
+      <tr key={r.uid}>
+        <td>
+          {person ? <button className="history-link" onClick={() => onOpenPlayer(r.personId)}>{person.name}</button> : <>—<div className="cal-note">δεν δήλωσε παίκτη</div></>}
+          {r.personId && !person && <div className="cal-note">⚠ ο παίκτης {r.personId} δεν βρέθηκε στο μητρώο</div>}
+        </td>
+        <td>{r.email || "—"}<div className="cal-note"><code title={r.uid}>{shortUid(r.uid)}</code></div></td>
+        <td>{r.clubId ? (clubName(r.clubId) || <span title="Άγνωστο id συλλόγου"><code>{r.clubId}</code> ⚠</span>) : "—"}</td>
+        <td style={{ maxWidth: 260, whiteSpace: "pre-wrap" }}>{r.note || <span className="cal-note">—</span>}</td>
+        <td>{formatDate(r.createdAt) || "—"}</td>
+        <td style={{ whiteSpace: "nowrap" }}>
+          {decided ? (
+            <span className="cal-note">{REQUEST_STATUS_LABELS[r.status] || r.status}{r.decidedAt ? ` ${formatDate(r.decidedAt)}` : ""}{r.decidedBy ? ` · ${r.decidedBy}` : ""}</span>
+          ) : already ? (
+            <>
+              <span className="cal-note">ήδη {already.role === "disabled" ? "απενεργοποιημένος " : ""}διαχειριστής</span>{" "}
+              <button className="btn-ghost" disabled={busy} onClick={async () => {
+                setBusy(true);
+                try { if (await markRequest(r, "approved")) showToast("Το αίτημα σημειώθηκε ως εγκεκριμένο."); await reload(); } finally { setBusy(false); }
+              }}>Σήμανση ως εγκεκριμένο</button>
+              <button className="btn-ghost" disabled={busy} onClick={() => setConfirmReject(r)}>Απόρριψη</button>
+            </>
+          ) : (
+            <>
+              <button className="btn-secondary" disabled={busy || !!adding} onClick={startApprove}>Έγκριση</button>
+              <button className="btn-ghost" disabled={busy} onClick={() => setConfirmReject(r)}>Απόρριψη</button>
+            </>
+          )}
+        </td>
+      </tr>
+    );
+  }
+
+  function renderRequests() {
+    if (reqs.status === "error") {
+      return <p className="field-warning">Δεν ήταν δυνατή η ανάγνωση των αιτημάτων πρόσβασης ({reqs.error}).</p>;
+    }
+    const pending = pendingRequests(reqs.list);
+    const older = olderRequests(reqs.list);
+    const head = <thead><tr><th>Ονοματεπώνυμο</th><th>Email</th><th>Σύλλογος</th><th>Σχόλιο</th><th>Ημερομηνία</th><th></th></tr></thead>;
+    return (
+      <>
+        {pending.length > 0 && (
+          <div className="control-sub-card" style={{ margin: "12px 0" }}>
+            <strong>Αιτήματα σε αναμονή ({pending.length})</strong>
+            <div style={{ overflowX: "auto", marginTop: 8 }}>
+              <table className="cal-table">{head}<tbody>{pending.map((r) => requestRow(r, false))}</tbody></table>
+            </div>
+            {adding?.request && renderAdding()}
+          </div>
+        )}
+        {older.length > 0 && (
+          <details style={{ margin: "8px 0 12px" }} open={olderOpen} onToggle={(e) => setOlderOpen(e.currentTarget.open)}>
+            <summary className="control-sub" style={{ cursor: "pointer" }}>Παλαιότερα αιτήματα ({older.length})</summary>
+            {olderOpen && (
+              <div style={{ overflowX: "auto", marginTop: 8 }}>
+                <table className="cal-table">{head}<tbody>{older.map((r) => requestRow(r, true))}</tbody></table>
+              </div>
+            )}
+          </details>
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="card control-section">
       <h2 className="control-h">Διαχειριστές</h2>
       <p className="control-sub">
         Οι υπερ-διαχειριστές ορίζονται μόνο από το Firebase console. Από εδώ ορίζονται, αλλάζουν και απενεργοποιούνται οι διαχειριστές συλλόγων.
       </p>
+      {renderRequests()}
       <div style={{ overflowX: "auto" }}>
         <table className="cal-table">
           <thead>
@@ -360,7 +486,7 @@ export function AdminUsersPanel({ registry, clubs, me, loadUsers, loadAccounts, 
         </table>
       </div>
 
-      {adding ? renderAdding() : (
+      {adding && !adding.request ? renderAdding() : !adding && (
         <button className="btn-secondary" style={{ marginTop: 12 }} disabled={busy} onClick={() => setAdding({ personKey: null, accountUid: null, clubIds: [] })}>
           <Plus size={14} /> Νέος διαχειριστής συλλόγου
         </button>
@@ -370,6 +496,39 @@ export function AdminUsersPanel({ registry, clubs, me, loadUsers, loadAccounts, 
         Για να προστεθεί κάποιος, πρέπει να έχει συνδεθεί τουλάχιστον μία φορά στην εφαρμογή. Οι αλλαγές ισχύουν όταν ο χρήστης ανανεώσει τη σελίδα.
         Ο διαχειριστής συλλόγου δημιουργεί και διαχειρίζεται τουρνουά και διοργανώσεις των συλλόγων του και επεξεργάζεται τα στοιχεία των παικτών τους.
       </p>
+
+      {confirmReject && (
+        <ConfirmDialog
+          title="Απόρριψη αιτήματος"
+          actions={
+            <>
+              <button className="btn-secondary" onClick={() => setConfirmReject(null)}>Άκυρο</button>
+              <button
+                className="btn-primary"
+                disabled={busy}
+                onClick={async () => {
+                  const r = confirmReject;
+                  setConfirmReject(null);
+                  setBusy(true);
+                  try {
+                    if (await markRequest(r, "rejected")) showToast("Το αίτημα απορρίφθηκε.");
+                    if (adding?.request?.uid === r.uid) setAdding(null);
+                    await reload();
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                Απόρριψη
+              </button>
+            </>
+          }
+        >
+          <p style={{ margin: 0 }}>
+            Το αίτημα του/της <strong>{(confirmReject.personId && registry?.players?.[confirmReject.personId]?.name) || confirmReject.email}</strong> θα απορριφθεί. Μπορεί να στείλει νέο αίτημα.
+          </p>
+        </ConfirmDialog>
+      )}
 
       {confirmDisable && (
         <ConfirmDialog

@@ -1,11 +1,11 @@
-// Δοκιμές των κανόνων Firestore (5A· users/accounts: build 2026-12-07.01) στον Emulator.
+// Δοκιμές των κανόνων Firestore (5A· users/accounts: build 2026-12-07.01· adminRequests: 2026-12-07.02) στον Emulator.
 // Εκτέλεση (χρειάζεται firebase-tools και Java):
 //   firebase emulators:exec --only firestore "npm run test:rules"
 // ή με Emulator που ήδη τρέχει: FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm run test:rules
 import { test, before, after } from "node:test";
 import { readFileSync } from "node:fs";
 import { initializeTestEnvironment, assertSucceeds, assertFails } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, deleteDoc, collection, getDocs } from "firebase/firestore";
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs } from "firebase/firestore";
 
 const [host, port] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080").split(":");
 let env;
@@ -43,6 +43,7 @@ before(async () => {
     await setDoc(doc(db, "users", "u-admin2"), { email: "admin2@example.com", role: "admin" });
     await setDoc(doc(db, "users", "u-club"), { email: "club@example.com", role: "clubAdmin", clubIds: ["club_a"] });
     await setDoc(doc(db, "users", "u-disabled"), { email: "off@example.com", role: "disabled", clubIds: ["club_a"] });
+    await setDoc(doc(db, "adminRequests", "u-req-seed"), { email: "seed@example.com", clubId: "club_a", personId: null, note: "", status: "pending", createdAt: "2026-12-07T09:00:00Z", decidedAt: null, decidedBy: null });
     await setDoc(doc(db, "accounts", "u-club"), { email: "club@example.com", emailVerified: true, firstSignInAt: "2026-12-01T00:00:00Z", lastSignInAt: "2026-12-01T00:00:00Z" });
   });
 });
@@ -209,4 +210,81 @@ test("12. clubAdmin και απλός χρήστης δεν διαβάζουν a
     await assertFails(getDocs(collection(db, "accounts")));
   }
   await assertFails(getDoc(doc(ctx("u-none", "none@example.com"), "accounts", "u-club")));
+});
+
+/* ---- Build 2026-12-07.02: αιτήματα πρόσβασης διαχειριστή ---- */
+
+const req = (email, extra = {}) => ({
+  email, clubId: "club_a", personId: "pl_x", note: "Είμαι ο γραμματέας του συλλόγου.", status: "pending",
+  createdAt: "2026-12-07T12:00:00Z", decidedAt: null, decidedBy: null,
+  ...extra,
+});
+
+test("R1. χρήστης με επιβεβαιωμένο email δημιουργεί το δικό του αίτημα (και χωρίς personId) και το διαβάζει", async () => {
+  const me = ctx("u-r1", "r1@example.com");
+  await assertSucceeds(setDoc(doc(me, "adminRequests", "u-r1"), req("r1@example.com")));
+  await assertSucceeds(getDoc(doc(me, "adminRequests", "u-r1")));
+  await assertSucceeds(setDoc(doc(me, "adminRequests", "u-r1"), req("r1@example.com", { personId: null, note: "" })));
+  const { personId: _omit, ...noPerson } = req("r1@example.com");
+  await assertSucceeds(setDoc(doc(me, "adminRequests", "u-r1"), noPerson));
+});
+
+test("R2. χρήστης χωρίς επιβεβαιωμένο email απορρίπτεται", async () => {
+  const unv = ctx("u-r2", "r2@example.com", false);
+  await assertFails(setDoc(doc(unv, "adminRequests", "u-r2"), req("r2@example.com")));
+});
+
+test("R3. ξένο uid, ξένο email, approved, note > 300, χωρίς/κενό clubId, έξτρα πεδίο, decidedBy, personId αριθμός → απορρίπτονται", async () => {
+  const me = ctx("u-r3", "r3@example.com");
+  const ref = doc(me, "adminRequests", "u-r3");
+  await assertFails(setDoc(doc(me, "adminRequests", "u-other"), req("r3@example.com")));
+  await assertFails(setDoc(ref, req("someone@example.com")));
+  await assertFails(setDoc(ref, req("r3@example.com", { status: "approved" })));
+  await assertFails(setDoc(ref, req("r3@example.com", { note: "x".repeat(301) })));
+  await assertSucceeds(setDoc(ref, req("r3@example.com", { note: "x".repeat(300) })));
+  const { clubId: _c, ...noClub } = req("r3@example.com");
+  await assertFails(setDoc(ref, noClub));
+  await assertFails(setDoc(ref, req("r3@example.com", { clubId: "" })));
+  await assertFails(setDoc(ref, req("r3@example.com", { role: "admin" })));
+  await assertFails(setDoc(ref, req("r3@example.com", { decidedBy: "me@example.com" })));
+  await assertFails(setDoc(ref, req("r3@example.com", { decidedAt: "2026-12-07T12:00:00Z" })));
+  await assertFails(setDoc(ref, req("r3@example.com", { personId: 5 })));
+  await assertFails(setDoc(doc(env.unauthenticatedContext().firestore(), "adminRequests", "u-r3"), req("r3@example.com")));
+});
+
+test("R4. νέο αίτημα μετά από rejected (πίσω σε pending, decidedAt/By null) επιτρέπεται", async () => {
+  const me = ctx("u-r4", "r4@example.com");
+  await assertSucceeds(setDoc(doc(me, "adminRequests", "u-r4"), req("r4@example.com")));
+  await assertSucceeds(updateDoc(doc(superDb(), "adminRequests", "u-r4"), { status: "rejected", decidedAt: "2026-12-07T13:00:00Z", decidedBy: "admin@example.com" }));
+  await assertFails(updateDoc(doc(me, "adminRequests", "u-r4"), { status: "approved" }));
+  await assertSucceeds(setDoc(doc(me, "adminRequests", "u-r4"), req("r4@example.com", { clubId: "club_b", createdAt: "2026-12-07T14:00:00Z" })));
+});
+
+test("R5. υπερ-διαχειριστής εγκρίνει/απορρίπτει· δεν αλλάζει clubId/email, δεν επιστρέφει σε pending", async () => {
+  const me = ctx("u-r5", "r5@example.com");
+  await assertSucceeds(setDoc(doc(me, "adminRequests", "u-r5"), req("r5@example.com")));
+  const ref = doc(superDb(), "adminRequests", "u-r5");
+  await assertSucceeds(getDoc(ref));
+  await assertFails(updateDoc(ref, { clubId: "club_b" }));
+  await assertFails(updateDoc(ref, { email: "x@example.com", status: "approved" }));
+  await assertFails(updateDoc(ref, { status: "pending", decidedAt: "2026-12-07T13:00:00Z", decidedBy: "admin@example.com" }));
+  await assertSucceeds(updateDoc(ref, { status: "approved", decidedAt: "2026-12-07T13:00:00Z", decidedBy: "admin@example.com" }));
+  await assertSucceeds(updateDoc(ref, { status: "rejected", decidedAt: "2026-12-07T13:05:00Z", decidedBy: "admin@example.com" }));
+});
+
+test("R6. clubAdmin, disabled, άλλος χρήστης, επισκέπτης: τίποτα σε ξένο αίτημα· list μόνο υπερ-διαχειριστής", async () => {
+  const others = [ctx("u-club", "club@example.com"), ctx("u-disabled", "off@example.com"), ctx("u-none", "none@example.com"), env.unauthenticatedContext().firestore()];
+  for (const db of others) {
+    await assertFails(getDoc(doc(db, "adminRequests", "u-req-seed")));
+    await assertFails(getDocs(collection(db, "adminRequests")));
+    await assertFails(updateDoc(doc(db, "adminRequests", "u-req-seed"), { status: "approved", decidedAt: "2026-12-07T13:00:00Z", decidedBy: "x@example.com" }));
+    await assertFails(setDoc(doc(db, "adminRequests", "u-req-seed"), req("seed@example.com")));
+  }
+  await assertSucceeds(getDocs(collection(superDb(), "adminRequests")));
+});
+
+test("R7. διαγραφή αιτήματος από οποιονδήποτε απορρίπτεται", async () => {
+  for (const db of [superDb(), ctx("u-req-seed", "seed@example.com"), ctx("u-club", "club@example.com"), env.unauthenticatedContext().firestore()]) {
+    await assertFails(deleteDoc(doc(db, "adminRequests", "u-req-seed")));
+  }
 });

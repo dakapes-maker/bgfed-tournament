@@ -20,6 +20,7 @@ export const NAV_CSS = `
         .nav-live { width: 8px; height: 8px; border-radius: 50%; background: var(--win); display: inline-block; }
         .topbar-dot { position: absolute; width: 8px; height: 8px; border-radius: 50%; background: #c0392b; border: 1.5px solid var(--surface); }
         .nav-dot { top: 6px; right: -10px; }
+        .nav-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 6px; border-radius: 999px; background: #c0392b; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; vertical-align: middle; box-sizing: border-box; }
 
         .topbar-right { display: flex; align-items: center; gap: 10px; margin-left: auto; }
         .topbar-admin { white-space: nowrap; height: 38px; padding: 0 12px; border: none; background: none; border-radius: 999px; font: inherit; font-size: 15px; font-weight: 600; color: var(--ink); cursor: pointer; }
