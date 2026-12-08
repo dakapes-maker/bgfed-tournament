@@ -4,6 +4,7 @@ import { Check } from "lucide-react";
 import { normalizeName } from "../lib/persons.js";
 import { tournamentTieExplanation, decidedByH2h } from "../lib/tournamentTiebreakText.js";
 import { CriteriaNotice } from "./CriteriaNotice.jsx";
+import { isAbsentRound, lateEntryRound } from "../lib/lateEntry.js";
 
 /* ---------------------------------------------------------------------- */
 /* Standings table                                                        */
@@ -15,6 +16,10 @@ export function roundCell(player, roundNumber, L, nameOf) {
   const entry = player.matchLog.find((m) => m.round === roundNumber);
   const title = (kind, id) => L.ttRound(roundNumber, kind, id ? nameOf(id) : "");
   if (!entry) {
+    // 2026-12-08.01: a round before a late entry = absence (not a loss).
+    if (isAbsentRound(player, roundNumber)) {
+      return <span className="round-cell muted" title={L.ttRound(roundNumber, "absent", String(lateEntryRound(player)))}>—</span>;
+    }
     if (player.withdrawn && player.withdrawnRound && roundNumber > player.withdrawnRound) {
       return <span className="round-cell muted" title={title("after")}>—</span>;
     }
@@ -98,6 +103,7 @@ export function StandingsTable({ standings, tiebreaks, L, totalRounds, sideBets,
               </td>
               <td className="standings-name std-sticky-name" style={{ cursor: "pointer" }} onClick={() => onOpenPlayer && onOpenPlayer(normalizeName(p.name))}>
                 {L.pn ? L.pn(p.name) : p.name}
+                {lateEntryRound(p) && <span className="withdrawn-note late-note">{L.lateFrom(lateEntryRound(p))}</span>}
                 {p.withdrawn && <span className="withdrawn-note">{L.ttWithdrawnIn(p.withdrawnRound)}</span>}
                 {p.elim && !p.elim.active && (
                   <span className="withdrawn-note elim-note">{p.elim.withdrew ? L.elimWithdrew(p.elim.eliminatedRound) : L.elimOut(p.elim.eliminatedRound)}</span>

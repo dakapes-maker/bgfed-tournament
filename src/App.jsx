@@ -165,6 +165,8 @@ import {
 } from "./lib/seasonView.js";
 import { buildConsistencyReport, describeStaleReasons, shortTournamentLabel } from "./lib/consistency.js";
 import { generatePairings, replayPlayersFromHistory, computeTiebreaks, sortStandings } from "./lib/swiss.js";
+import { canAddLatePlayer, playersPresentInRound, lateEntryRound } from "./lib/lateEntry.js";
+import { LatePlayerAdd } from "./components/LatePlayerAdd.jsx";
 import { cleanEliminateAfter, loadedTotalRounds, eliminationState, pairingPool, tournamentEndsAfterRound, ELIMINATION_MAX } from "./lib/elimination.js";
 import { winnerTieLine } from "./lib/tournamentTiebreakText.js";
 import { buildXlsx } from "./lib/xlsx.js";
@@ -311,6 +313,9 @@ export default function TournamentManager() {
   const [nameDropdownOpen, setNameDropdownOpen] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [confirmingRedraw, setConfirmingRedraw] = useState(false);
+  // 2026-12-08.01: late entry — the add panel and the confirmation.
+  const [lateAddOpen, setLateAddOpen] = useState(false);
+  const [lateConfirm, setLateConfirm] = useState(null); // { name, isNew, forced }
   const [confirmingFinish, setConfirmingFinish] = useState(false);
   const [seasonYear, setSeasonYear] = useState(new Date().getFullYear());
   const [liveStandingsEnabled, setLiveStandingsEnabled] = useState(false);
@@ -1153,7 +1158,8 @@ export default function TournamentManager() {
   }
 
   /** forced: undefined (normal), { linkKey } (the admin said "yes, same
-   * player") or { createNew: true } (the admin said "no, a new person"). */
+   * player") or { createNew: true } (the admin said "no, a new person");
+   * with confirmedLate (2026-12-08.01) the late entry was confirmed. */
   function addPlayerCore(forced) {
     const typed = newPlayerName.trim();
     if (!typed) return;
@@ -1165,11 +1171,6 @@ export default function TournamentManager() {
         return;
       }
     }
-    if (forced && forced.linkKey && match) {
-      // remember this spelling as another way to write the same person
-      const aliases = [...new Set([...personSpellings(match), baseName(typed)])];
-      persistRegistry({ players: { ...registry.players, [forced.linkKey]: { ...match, aliases } } });
-    }
     let canonicalName = typed;
     let isDiscounted = false;
     let discountAmt = 32;
@@ -1180,8 +1181,25 @@ export default function TournamentManager() {
     }
     const alreadyIn = players.some((p) => p.name.toLowerCase() === canonicalName.toLowerCase());
     if (alreadyIn) {
-      setNotice(`${canonicalName} is already in this tournament.`);
+      setNotice(`Ο/Η ${canonicalName} είναι ήδη στο τουρνουά.`);
       return;
+    }
+    // 2026-12-08.01: in a running tournament the player enters late — the
+    // admin confirms first (nothing is written before that).
+    const late = phase === "tournament";
+    if (late && !tournamentEditable()) return;
+    if (late && !canAddLatePlayer({ phase, round, currentPairings }).ok) {
+      setNotice("Ο παίκτης μπαίνει μόνο από τον γύρο 2 και πριν από οποιοδήποτε αποτέλεσμα του γύρου.");
+      return;
+    }
+    if (late && !forced?.confirmedLate) {
+      setLateConfirm({ name: canonicalName, isNew: !match, forced: { ...(forced || {}), confirmedLate: true } });
+      return;
+    }
+    if (forced && forced.linkKey && match) {
+      // remember this spelling as another way to write the same person
+      const aliases = [...new Set([...personSpellings(match), baseName(typed)])];
+      persistRegistry({ players: { ...registry.players, [forced.linkKey]: { ...match, aliases } } });
     }
     if (!match) {
       const { key, entry } = registryWithNewPerson(typed);
@@ -1191,7 +1209,7 @@ export default function TournamentManager() {
     const newId = makeId();
     const updatedPlayers = [
       ...players,
-      { id: newId, name: canonicalName, wins: 0, opponents: [], hadBye: false, withdrawn: false, withdrawnRound: null, excludedFromTournament: false, matchLog: [], hasDiscount: isDiscounted, discountAmount: discountAmt, wantsCup: false },
+      { id: newId, name: canonicalName, wins: 0, opponents: [], hadBye: false, withdrawn: false, withdrawnRound: null, excludedFromTournament: false, matchLog: [], hasDiscount: isDiscounted, discountAmount: discountAmt, wantsCup: false, ...(late ? { joinedRound: round } : {}) },
     ];
     setPlayers(updatedPlayers);
     let updatedSideBets = sideBets;
@@ -1203,6 +1221,17 @@ export default function TournamentManager() {
       setSideBets(updatedSideBets);
     }
     setNewPlayerName("");
+    if (late) {
+      // The live round (no result yet) is drawn again with the newcomer, by
+      // the same rules as any round (with elimination: only those still in).
+      const pairing = generatePairings(pairingPool(updatedPlayers, eliminateAfterLosses), round);
+      setCurrentPairings(pairing);
+      setLateAddOpen(false);
+      persistCurrent(phase, round, updatedPlayers, pairing, history, updatedSideBets);
+      scheduleLiveSeason(updatedPlayers, history, round, pairing);
+      setNotice(`Ο/Η ${canonicalName} μπήκε από τον γύρο ${round}· έγινε νέα κλήρωση του γύρου ${round}.`);
+      return;
+    }
     persistCurrent(phase, round, updatedPlayers, currentPairings, history, updatedSideBets);
   }
 
@@ -1458,7 +1487,8 @@ export default function TournamentManager() {
     const lastEntry = history[history.length - 1];
     if (!lastEntry) return;
     const remainingHistory = history.slice(0, -1);
-    const recomputed = replayPlayersFromHistory(players, remainingHistory);
+    // 2026-12-08.01: whoever entered after the restored round wasn't in it.
+    const recomputed = replayPlayersFromHistory(playersPresentInRound(players, lastEntry.round), remainingHistory);
     const restoredPairing = { pairs: lastEntry.pairs, bye: lastEntry.bye, rematchCount: 0 };
     setHistory(remainingHistory);
     setPlayers(recomputed);
@@ -6781,6 +6811,22 @@ export default function TournamentManager() {
         </div>
       )}
 
+      {lateConfirm && (
+        <ConfirmDialog
+          title="Καθυστερημένη είσοδος παίκτη"
+          actions={
+            <>
+              <button className="btn-secondary" onClick={() => setLateConfirm(null)}>Άκυρο</button>
+              <button className="btn-primary" onClick={() => { const f = lateConfirm.forced; setLateConfirm(null); addPlayerCore(f); }}>Ναι, προσθήκη και νέα κλήρωση</button>
+            </>
+          }
+        >
+          <p style={{ margin: 0 }}>
+            Ο/Η <strong>{lateConfirm.name}</strong>{lateConfirm.isNew ? " (νέος παίκτης στο μητρώο)" : ""} μπαίνει από τον γύρο {round}· {round === 2 ? "ο γύρος 1 καταγράφεται" : `οι γύροι 1–${round - 1} καταγράφονται`} ως απουσία (όχι ήττες). Η κλήρωση του γύρου {round} θα γίνει ξανά.
+          </p>
+        </ConfirmDialog>
+      )}
+
       {identityPrompt && (
         <ConfirmDialog
           title="Είναι ο ίδιος παίκτης;"
@@ -9531,6 +9577,10 @@ export default function TournamentManager() {
                     ) : (
                       <span style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, fontSize: 13, color: "var(--muted)" }}>
                         {round === 1 ? "Διαγραφή του 1ου γύρου και επιστροφή στη λίστα παικτών;" : `Ακύρωση αυτού του γύρου και επαναφορά του ${round - 1}ου γύρου;`}
+                        {round > 1 && (() => {
+                          const leaving = players.filter((p) => (lateEntryRound(p) || 1) >= round);
+                          return leaving.length > 0 ? <strong style={{ color: "var(--loss)" }}>{`Θα αφαιρεθ${leaving.length === 1 ? "εί" : "ούν"} από το τουρνουά όσοι μπήκαν από τον γύρο ${round}: ${leaving.map((p) => p.name).join(", ")}.`}</strong> : null;
+                        })()}
                         <button className="btn-secondary" onClick={() => setConfirmingRedraw(false)}>Άκυρο</button>
                         <button
                           className="btn-primary"
@@ -9543,7 +9593,29 @@ export default function TournamentManager() {
                         </button>
                       </span>
                     )}
+                    {round >= 2 && !lateAddOpen && (() => {
+                      const can = canAddLatePlayer({ phase, round, currentPairings });
+                      return can.ok ? (
+                        <button className="btn-ghost" onClick={() => { setNewPlayerName(""); setLateAddOpen(true); }}>
+                          <Plus size={14} /> Προσθήκη παίκτη
+                        </button>
+                      ) : (
+                        <span className="cal-note" title="Ο παίκτης που έρχεται αργότερα μπαίνει ανάμεσα σε γύρους: πριν δοθεί οποιοδήποτε αποτέλεσμα στον τρέχοντα γύρο.">
+                          Προσθήκη παίκτη: μόνο πριν από το πρώτο αποτέλεσμα του γύρου
+                        </span>
+                      );
+                    })()}
                   </div>
+                )}
+                {isAdmin && roundData && roundData.editable && lateAddOpen && canAddLatePlayer({ phase, round, currentPairings }).ok && (
+                  <LatePlayerAdd
+                    value={newPlayerName}
+                    onChange={setNewPlayerName}
+                    onAdd={addPlayer}
+                    onCancel={() => { setLateAddOpen(false); setNewPlayerName(""); }}
+                    registryNames={Object.values(registry.players || {}).map((p) => p.name)}
+                    round={round}
+                  />
                 )}
               </>
             )}
