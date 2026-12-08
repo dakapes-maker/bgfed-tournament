@@ -44,6 +44,13 @@ export function buildConsistencyReport({ elo, seasons, index, display, standings
       }
     });
   });
+  // 2026-12-08.02: a running knockout writes its ELO per finished round and
+  // its season entries only at the end — the same pause of the comparison.
+  idx.forEach((t, id) => {
+    if (t && t.format === "knockout" && t.status !== "Completed" && elo.appliedTournaments && elo.appliedTournaments[id]) {
+      if (!report.liveInProgress.some((x) => x.id === id)) report.liveInProgress.push({ id, name: t.name });
+    }
+  });
   const compareWins = report.liveInProgress.length === 0;
 
   const applied = elo.appliedTournaments || {};

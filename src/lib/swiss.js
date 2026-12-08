@@ -1,3 +1,5 @@
+import { byesOf } from "./historyEntry.js";
+
 /* ---------------------------------------------------------------------- */
 /* Pairing / scoring helpers                                              */
 /* ---------------------------------------------------------------------- */
@@ -135,12 +137,14 @@ export function replayPlayersFromHistory(basePlayers, history) {
         l.withdrawnRound = entry.round;
       }
     });
-    if (entry.bye && byId[entry.bye]) {
-      const b = byId[entry.bye];
+    // 2026-12-08.02: a knockout round can have several (entry.byes).
+    byesOf(entry).forEach((id) => {
+      const b = byId[id];
+      if (!b) return;
       b.wins += 1;
       b.hadBye = true;
       b.matchLog.push({ round: entry.round, opponentId: null, method: "bye", result: "win" });
-    }
+    });
   });
   return Object.values(byId);
 }

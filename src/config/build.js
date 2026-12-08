@@ -1,7 +1,7 @@
 // Bumped by hand on every code change sent in chat — compare this to what
 // Claude states in its reply to confirm a "Publish" actually picked up the
 // latest version, independent of claude.ai's own artifact-version UI.
-export const APP_BUILD_VERSION = "2026-12-08.01";
+export const APP_BUILD_VERSION = "2026-12-08.02";
 
 // Shown to everyone (admins and visitors) as a "What's New" popup the first
 // time their browser sees a given build. Newest entry first. Keep entries
@@ -13,6 +13,7 @@ export const APP_BUILD_VERSION = "2026-12-08.01";
 export const FEATURES_SUMMARY = [
   "Διοργάνωση τουρνουά Swiss-system, με αυτόματο ζευγάρωμα και πρόβλεψη νικητή βάσει ELO.",
   "Τουρνουά με αποκλεισμό μετά από N ήττες (νοκ-άουτ με ζευγαρώματα Swiss), μέχρι να μείνει ένας ή για ορισμένους γύρους.",
+  "Τουρνουά νοκ-άουτ με ταμπλό: τυχαία κλήρωση, bye μόνο στον 1ο γύρο, μήκος αγώνα ανά γύρο, μικρός τελικός και κατάταξη με τον γύρο αποκλεισμού.",
   "Ενιαίο μητρώο παικτών με Αριθμό Μητρώου και πλήρες ιστορικό συμμετοχών.",
   "Πανελλήνια Κατάταξη ELO (με επιλογή των διοργανώσεων που μετράνε), με γράφημα εξέλιξης και «Πώς προέκυψε η ELO» για κάθε παίκτη.",
   "Βαθμολογία σεζόν με κανόνες ανά σεζόν (καλύτερα αποτελέσματα, προκρίσεις) και ημερολόγιο αγωνιστικών.",
