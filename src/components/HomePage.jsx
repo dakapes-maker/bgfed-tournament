@@ -1,5 +1,6 @@
 import { ArrowRight } from "lucide-react";
 import { useL, dateLocale } from "../config/langContext.js";
+import { roundName } from "../lib/knockout.js";
 
 // Ανακοίνωση «Τελική Φάση Πρωταθλήματος 2026» (αποτελέσματα, 4–6/12/2026) — αντικαθιστά την κάρτα Live.
 // Το κουμπί ανοίγει την εισαγωγή (βρίσκεται στα «Τελευταία» με το όνομά της), αλλιώς το Αρχείο.
@@ -68,7 +69,7 @@ export function HomePage({ seasonLabel, hero, upcoming, standings, activeComp, o
               <>
                 <p className="home-hero-tag live"><span className="nav-live" /> {L.hLiveNow}</p>
                 <h2 className="home-hero-title">{hero.name}</h2>
-                <p className="home-hero-meta">{L.hRoundOf(hero.round, hero.totalRounds)} · {L.tPlayersN(hero.players)}</p>
+                <p className="home-hero-meta">{hero.koRound ? roundName(hero.koRound.round, hero.koRound.rounds, L) : L.hRoundOf(hero.round, hero.totalRounds)} · {L.tPlayersN(hero.players)}</p>
                 <div className="home-progress">
                   <div className="home-progress-label"><span>{L.tRoundMatches}</span><span><strong>{hero.done}</strong> {L.hOfDone(hero.total)}</span></div>
                   <div className="home-progress-bar"><span style={{ width: `${hero.total ? Math.round((hero.done / hero.total) * 100) : 0}%` }} /></div>
@@ -83,10 +84,10 @@ export function HomePage({ seasonLabel, hero, upcoming, standings, activeComp, o
                 <p className="home-hero-tag recent">{L.hJustFinished}</p>
                 <h2 className="home-hero-title">{hero.name}</h2>
                 <p className="home-hero-meta">{hero.dateLabel}{hero.players ? ` · ${L.tPlayersN(hero.players)}` : ""}</p>
-                <div className="home-podium">
-                  {hero.podium.map((p) => (
-                    <button key={p.place} className={`home-podium-step p${p.place}`} onClick={() => p.key && onOpenPlayer(p.key)}>
-                      <span className="home-podium-place">{p.place === 1 ? L.hWinner : L.placeN(p.place)}</span>
+                <div className="home-podium" style={hero.podium.length > 3 ? { gridTemplateColumns: `repeat(${hero.podium.length}, minmax(0, 1fr))` } : undefined}>
+                  {hero.podium.map((p, i) => (
+                    <button key={`${p.place}-${i}`} className={`home-podium-step p${p.place}`} onClick={() => p.key && onOpenPlayer(p.key)}>
+                      <span className="home-podium-place">{p.place === 1 ? L.hWinner : p.shared ? L.hPlaceShared(p.place) : L.placeN(p.place)}</span>
                       <span className="home-podium-name">{p.name}</span>
                       {p.detail && <span className="home-podium-detail">{p.detail}</span>}
                     </button>
