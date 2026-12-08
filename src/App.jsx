@@ -167,11 +167,14 @@ import { buildConsistencyReport, describeStaleReasons, shortTournamentLabel } fr
 import { generatePairings, replayPlayersFromHistory, computeTiebreaks } from "./lib/swiss.js";
 import { KnockoutMatches } from "./components/KnockoutMatches.jsx";
 import { KnockoutStandings } from "./components/KnockoutStandings.jsx";
+import { KnockoutTree } from "./components/KnockoutTree.jsx";
+import { BracketTree } from "./components/BracketTree.jsx";
+import { bracketNodesFromImport } from "./lib/bracketTree.js";
 import { eloBatchesOfEntry, pairsByLength } from "./lib/historyEntry.js";
 import {
   KO_MIN_PLAYERS, KO_MAX_PLAYERS, bracketInfo, lengthKeysFor, cleanLengths, drawBracket, setKnockoutResult, clearKnockoutResult,
   knockoutHistory, knockoutFinished, currentKnockoutRound, hasManualResults, knockoutStandings, knockoutRemaining,
-  tournamentRanking, bonusRoundsOf, lengthOfRound, matchesOfRound, matchStates, roundName as knockoutRoundName,
+  tournamentRanking, bonusRoundsOf, isKnockout, lengthOfRound, matchesOfRound, matchStates, roundName as knockoutRoundName,
 } from "./lib/knockout.js";
 import { canAddLatePlayer, playersPresentInRound, lateEntryRound } from "./lib/lateEntry.js";
 import { LatePlayerAdd } from "./components/LatePlayerAdd.jsx";
@@ -564,7 +567,8 @@ export default function TournamentManager() {
   // 5B.4: finances of the open tournament (its copy, or the competition switch before it starts)
   const tFinBase = financeCopy ? tournamentFinance(financeCopy, competitionId) : { ...tournamentFinance(null, competitionId), enabled: competitionHasFinance(competitionsFrom(sysState).find((c) => c.id === competitionId)) };
   // 2026-12-08.02: a knockout has no finances (prizes, Calcutta, side bets).
-  const tFin = isKO ? { ...tFinBase, enabled: false } : tFinBase;
+  // 2026-12-08.03: nor a Swiss with elimination (prizes and Calcutta go by rounds).
+  const tFin = isKO || eliminateAfterLosses ? { ...tFinBase, enabled: false } : tFinBase;
   // 5C: may the signed-in administrator edit things of this competition?
   const canEditCompetition = (compId) => {
     if (isSuper) return true;
@@ -915,12 +919,16 @@ export default function TournamentManager() {
         try {
           const d = await loadTournamentForDisplay(liveT.id);
           let prs = (d && d.currentPairings && d.currentPairings.pairs) || [];
+          let koRound = null;
           // 2026-12-08.02: a knockout's current round — the matches to be played.
           if (d && d.format === "knockout" && d.knockout) {
             const st = matchStates(d.knockout);
-            prs = matchesOfRound(d.knockout, d.round || 1).filter((m) => st[m.id].status !== "void" && !(m.result && (m.result.method === "bye" || m.result.method === "walkover")));
+            const kr = d.round || 1;
+            prs = matchesOfRound(d.knockout, kr).filter((m) => st[m.id].status !== "void" && !(m.result && (m.result.method === "bye" || m.result.method === "walkover")));
+            // 2026-12-08.03: the round's name instead of «Γύρος N/M» (HomePage).
+            koRound = { round: kr, rounds: d.knockout.rounds };
           }
-          if (!cancelled) setHomeLive({ id: liveT.id, name: liveT.name, round: d?.round || 1, totalRounds: d?.totalRounds || liveT.totalRounds, players: (d?.players || []).length, done: prs.filter((p) => p.result).length, total: prs.length });
+          if (!cancelled) setHomeLive({ id: liveT.id, name: liveT.name, round: d?.round || 1, totalRounds: d?.totalRounds || liveT.totalRounds, koRound, players: (d?.players || []).length, done: prs.filter((p) => p.result).length, total: prs.length });
         } catch { if (!cancelled) setHomeLive(null); }
       } else if (!cancelled) setHomeLive(null);
 
@@ -945,7 +953,12 @@ export default function TournamentManager() {
             winner: rows[0] ? rows.filter((r) => r.rank === 1).map((r) => r.name).join(" · ") : null,
             winnerKey: rows[0] ? normalizeName(rows[0].name) : null,
             players: (d?.players || []).length,
-            podium: rows.slice(0, 3).map((r, i) => ({ place: r.rank || i + 1, name: r.name, key: normalizeName(r.name), detail: `${r.wins} ${r.wins === 1 ? "νίκη" : "νίκες"}` })),
+            // 2026-12-08.03: a knockout's podium = places 1–3 of its standings
+            // (both players of a shared 3rd place); the Swiss as before.
+            podium: (isKnockout(d) ? rows.filter((r) => r.rank != null && r.rank <= 3).slice(0, 4) : rows.slice(0, 3)).map((r, i) => {
+              const w = isKnockout(d) ? r.koWins : r.wins;
+              return { place: r.rank || i + 1, shared: isKnockout(d) && !!r.shared, name: r.name, key: normalizeName(r.name), detail: `${w} ${w === 1 ? "νίκη" : "νίκες"}` };
+            }),
           });
         } catch {
           out.push({ id: t.id, name: t.name, date: t.date, imported: false, winner: null, podium: null });
@@ -2173,7 +2186,11 @@ export default function TournamentManager() {
     setCurrentPairings(data.currentPairings || null);
     setHistory(data.history || []);
     setPhase(data.phase || "finished");
-    setView("standings");
+    // 2026-12-08.03: a knockout opens on its bracket tree; its administrator,
+    // while it is in progress, on the matches (to enter results).
+    setView(data.format === "knockout" && data.knockout
+      ? ((data.phase || "finished") === "tournament" && canEditCompetition(data.competitionId || DEFAULT_COMPETITION_ID) ? "pairings" : "tree")
+      : "standings");
     setConfirmingDelete(false);
   }
 
@@ -4274,110 +4291,25 @@ export default function TournamentManager() {
 
   /* ---- Bracket tree (knock-out imports) ---- */
 
-  /** Draws one bracket of a knock-out import as a tree. Where each player
-   * comes from is derived from the matches themselves: their previous match
-   * (won in this bracket = a line from that match; lost elsewhere = an entry
-   * label such as «χαμένος 85»; none = their seat, e.g. «Ο1»). */
+  /** Draws one bracket of a knock-out import as a tree (2026-12-08.03: the
+   * shared components/BracketTree.jsx with the nodes of lib/bracketTree.js —
+   * the same picture as before). */
   function renderBracketTree(doc, bracketId) {
-    const all = [...(doc.matches || [])].sort((a, b) => (a.slot ?? a.round) - (b.slot ?? b.round));
-    const idx = new Map(all.map((m, i) => [m, i]));
-    const prevOf = (m, name) => {
-      for (let i = idx.get(m) - 1; i >= 0; i--) {
-        const x = all[i];
-        if (x.p1 === name || x.p2 === name) return x;
-      }
-      return null;
-    };
-    const inB = all.filter((m) => (m.bracket || "main") === bracketId);
-    if (inB.length === 0) return null;
-    const rounds = [...new Set(inB.map((m) => m.round))].sort((a, b) => a - b);
-    const finalMatch = inB.filter((m) => m.round === rounds[rounds.length - 1]).slice(-1)[0];
     const short = (n) => {
       const key = doc.personMap ? doc.personMap[n] : null;
       const p = key ? registry.players[key] : null;
       return p ? p.name : n;
     };
-    const COLW = 250;
-    const BOXW = 205;
-    const BOXH = 50;
-    const ROWH = 62;
-    const nodes = [];
-    let leaf = 0;
-    const visit = (m) => {
-      const sides = [m.p1, m.p2].map((name) => {
-        const pm = name ? prevOf(m, name) : null;
-        if (pm && (pm.bracket || "main") === bracketId && pm.winner === name) return { name, child: pm };
-        let tag = "";
-        let title = "";
-        if (pm) {
-          tag = pm.winner === name ? `Ν${pm.match}` : `↓${pm.match}`;
-          title = pm.winner === name ? `Νικητής αγώνα ${pm.match}` : `Χαμένος αγώνα ${pm.match}`;
-        } else if (doc.seats && doc.seats[name]) {
-          tag = doc.seats[name];
-          title = `Θέση πίνακα ${doc.seats[name]}`;
-        }
-        return { name, tag, title };
-      });
-      const kids = sides.filter((sd) => sd.child).map((sd) => visit(sd.child));
-      const y = kids.length === 0 ? leaf++ * ROWH : kids.reduce((a, k) => a + k.y, 0) / kids.length;
-      const node = { m, sides, y, x: rounds.indexOf(m.round) * COLW, kids };
-      nodes.push(node);
-      return node;
-    };
-    visit(finalMatch);
-    const height = Math.max(leaf, 1) * ROWH + 30;
-    const width = rounds.length * COLW;
-    const hl = importView?.highlight || null;
-    const isHl = (n) => hl && n === hl;
-    const scoreOf = (m, n) => {
-      if (m.method === "retirement") return m.winner === n ? "" : "α.α.";
-      const s = n === m.p1 ? m.score1 : m.score2;
-      return s == null ? "" : `${s}${m.scoreRecorded === false ? "*" : ""}`;
-    };
+    const tree = bracketNodesFromImport(doc, bracketId, short);
+    if (!tree) return null;
     return (
-      <div className="bt-wrap">
-        <div className="bt-canvas" style={{ width, height: height + 26 }}>
-          {rounds.map((r, i) => (
-            <div key={r} className="bt-col-head" style={{ left: i * COLW, width: BOXW }}>
-              {(inB.find((m) => m.round === r && m.roundLabel) || {}).roundLabel || `Γύρος ${r}`}
-            </div>
-          ))}
-          <svg className="bt-lines" width={width} height={height + 26}>
-            {nodes.flatMap((nd) =>
-              nd.kids.map((k, j) => {
-                const x1 = k.x + BOXW;
-                const y1 = k.y + 26 + BOXH / 2;
-                const x2 = nd.x;
-                const y2 = nd.y + 26 + BOXH / 2;
-                const mx = (x1 + x2) / 2;
-                const on = hl && (k.m.p1 === hl || k.m.p2 === hl) && (nd.m.p1 === hl || nd.m.p2 === hl);
-                return <path key={`${nd.m.match}-${j}`} d={`M${x1},${y1} H${mx} V${y2} H${x2}`} className={on ? "on" : ""} />;
-              })
-            )}
-          </svg>
-          {nodes.map((nd) => (
-            <div
-              key={nd.m.match}
-              className={`bt-box ${hl && (nd.m.p1 === hl || nd.m.p2 === hl) ? "hl" : ""}`}
-              style={{ left: nd.x, top: nd.y + 26, width: BOXW, height: BOXH }}
-              title={`Αγώνας ${nd.m.match}`}
-            >
-              {nd.sides.map((sd) => (
-                <div
-                  key={sd.name}
-                  className={`bt-line ${nd.m.winner === sd.name ? "win" : ""} ${isHl(sd.name) ? "me" : ""}`}
-                  onClick={() => setImportView({ ...importView, highlight: hl === sd.name ? null : sd.name })}
-                >
-                  {sd.tag && <span className="bt-tag" title={sd.title}>{sd.tag}</span>}
-                  <span className="bt-name">{short(sd.name)}</span>
-                  <span className="bt-score">{scoreOf(nd.m, sd.name)}</span>
-                </div>
-              ))}
-              <span className="bt-no">{nd.m.match}</span>
-            </div>
-          ))}
-        </div>
-      </div>
+      <BracketTree
+        columns={tree.columns}
+        nodes={tree.nodes}
+        rows={tree.rows}
+        highlight={importView?.highlight || null}
+        onHighlight={(key) => setImportView({ ...importView, highlight: key })}
+      />
     );
   }
 
@@ -6891,6 +6823,14 @@ export default function TournamentManager() {
         .bt-tag { font-size: 10px; font-weight: 600; color: #2f5a8a; background: #eef3fb; border-radius: 4px; padding: 0 4px; line-height: 16px; }
         .bt-score { font-variant-numeric: tabular-nums; min-width: 26px; text-align: right; }
         .bt-no { position: absolute; top: -9px; right: 6px; font-size: 10px; color: var(--muted); background: #fff; padding: 0 3px; }
+        /* 2026-12-08.03: knockout tree (components/KnockoutTree.jsx) */
+        .bt-box.live { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+        .bt-box.waiting { background: #FBF8F3; box-shadow: none; border-style: dashed; }
+        .bt-line.muted { cursor: default; font-style: italic; opacity: 0.75; }
+        .bt-caption { position: absolute; font-size: 11.5px; font-weight: 700; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .bt-wrap.compact .bt-line { font-size: 12px; }
+        .ko-tree-from { align-items: center; margin-bottom: 10px; }
+        .ko-tree-from-label { margin-right: 2px; }
         .layout-toggle.mini button { padding: 3px 9px; font-size: 12px; }
         .pairings-list td { padding: 7px 8px; font-size: 15px; }
         .pairings-list .pl-name { width: 40%; }
@@ -9695,6 +9635,7 @@ export default function TournamentManager() {
             {renderBackToPlayer()}
 
             <div className="tabs">
+              {koData && <button className={`tab ${view === "tree" ? "active" : ""}`} onClick={() => setView("tree")}>{L.koTree}</button>}
               <button className={`tab ${view === "pairings" ? "active" : ""}`} onClick={() => setView("pairings")}>{L.tTabMatches}</button>
               <button className={`tab ${view === "standings" ? "active" : ""}`} onClick={() => setView("standings")}>{L.tTabStandings}</button>
               <button className={`tab ${view === "details" ? "active" : ""}`} onClick={() => setView("details")}>{L.tTabDetails}</button>
@@ -9707,6 +9648,8 @@ export default function TournamentManager() {
             </div>
 
             {view === "details" && renderTournamentDetailsTab()}
+
+            {view === "tree" && koData && <KnockoutTree knockout={knockout} byId={byId} currentRound={round} finished={phase === "finished"} />}
 
             {view === "pairings" && koData && (
               <>
@@ -9994,6 +9937,7 @@ export default function TournamentManager() {
             {renderBackToPlayer()}
 
             <div className="tabs">
+              {koData && <button className={`tab ${view === "tree" ? "active" : ""}`} onClick={() => setView("tree")}>{L.koTree}</button>}
               <button className={`tab ${view === "pairings" ? "active" : ""}`} onClick={() => setView("pairings")}>{L.tTabMatches}</button>
               <button className={`tab ${view === "standings" ? "active" : ""}`} onClick={() => setView("standings")}>{L.tTabStandings}</button>
               <button className={`tab ${view === "details" ? "active" : ""}`} onClick={() => setView("details")}>{L.tTabDetails}</button>
@@ -10006,6 +9950,8 @@ export default function TournamentManager() {
             </div>
 
             {view === "details" && renderTournamentDetailsTab()}
+
+            {view === "tree" && koData && <KnockoutTree knockout={knockout} byId={byId} currentRound={round} finished={phase === "finished"} />}
 
             {view === "pairings" && koData && (
               <KnockoutMatches
