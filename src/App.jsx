@@ -220,7 +220,6 @@ import { pendingCount } from "./lib/adminRequests.js";
 export default function TournamentManager() {
   // #region Κατάσταση: βασικά, γλώσσα, «Σχετικά», Στατιστικά
   const idRef = useRef(0);
-  const fileInputRef = useRef(null);
   const fullBackupInputRef = useRef(null);
   const makeId = () => {
     idRef.current += 1;
@@ -2111,44 +2110,6 @@ export default function TournamentManager() {
     e.target.value = "";
   }
 
-  function importJSON(e) {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      try {
-        const data = JSON.parse(ev.target.result);
-        setTournamentId(`t${Date.now()}`);
-        setCreatedAt(data.createdAt || new Date().toISOString());
-        setTournamentName(data.tournamentName || "");
-        setTotalRounds(loadedTotalRounds(data));
-        setEliminateAfterLosses(cleanEliminateAfter(data.eliminateAfterLosses));
-        setMatchLength(data.matchLength || 7);
-        setFormat(data.format === "knockout" ? "knockout" : "swiss");
-        setKnockout(data.format === "knockout" ? data.knockout || null : null);
-        setSideBets(data.sideBets || []);
-        setCalcuttaEntries(data.calcuttaEntries || []);
-        setFinanceCopy(data.finance || null);
-        setSeasonYear(data.seasonYear || seasonForDate(data.createdAt) || new Date().getFullYear());
-        setCompetitionId(data.competitionId || DEFAULT_COMPETITION_ID);
-        setOrganisation(data.organisation ?? (sysState.homeClub || ""));
-        setOrganisationClubId(data.organisationClubId || null);
-        setCalendarEntryId(null);
-        setLiveStandingsEnabled(!!data.liveStandingsEnabled);
-        setIsOfficial(!!data.isOfficial);
-        setPhase(data.phase || "setup");
-        setPlayers(data.players || []);
-        setRound(data.round || 1);
-        setCurrentPairings(data.currentPairings || null);
-        setHistory(data.history || []);
-        setNotice("Το αρχείο τουρνουά φορτώθηκε.");
-      } catch {
-        setNotice("Το αρχείο δεν ήταν έγκυρο.");
-      }
-    };
-    reader.readAsText(file);
-    e.target.value = "";
-  }
   // #endregion Export / Import / Excel
 
   /* ---- archive navigation ---- */
@@ -10097,16 +10058,6 @@ export default function TournamentManager() {
       )}
       {/* #endregion Οθόνη: Ολοκληρωμένο τουρνουά (phase "finished") */}
 
-      {/* #region Φόρτωση αρχείου τουρνουά (admin, τουρνουά) */}
-      {isAdmin && (phase === "tournament" || phase === "finished") && (
-        <div className="content" style={{ paddingTop: 0, marginTop: -20 }}>
-          <button className="btn-ghost" onClick={() => fileInputRef.current?.click()}>
-            <Upload size={14} /> Φόρτωση αρχείου τουρνουά (.json)
-          </button>
-          <input type="file" accept="application/json" ref={fileInputRef} onChange={importJSON} style={{ display: "none" }} />
-        </div>
-      )}
-      {/* #endregion Φόρτωση αρχείου τουρνουά (admin, τουρνουά) */}
     </div>
     </LangContext.Provider>
   );
