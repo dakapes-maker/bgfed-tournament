@@ -3,6 +3,7 @@ import { normalizeName } from "./persons.js";
 import { importCompetitionId, importDateIso, importSeason } from "./imports.js";
 import { DEFAULT_COMPETITION_ID } from "./competitions.js";
 import { isMatchlist, countedMatchlistMatches } from "./matchlists.js";
+import { pairsByLength } from "./historyEntry.js";
 
 /* ---------------------------------------------------------------------- */
 /* 5D: one engine for every ELO ranking                                   */
@@ -95,17 +96,20 @@ export async function buildRankingElo({ members, catalogue, importIds, loadTourn
       const data = await loadTournament(ev.id);
       if (!data || !data.history || !data.players) continue;
       applied[ev.id] = { name: data.tournamentName || ev.name, mode: "recompute", at: builtAt };
-      const ml = data.matchLength || 7;
+      // 2026-12-08.02: one batch per match length (a knockout's rounds have
+      // their own lengths); a Swiss entry is one batch, as before.
       data.history.forEach((entry, idx) => {
-        const batch = [];
-        entry.pairs.forEach((pr) => {
-          if (!pr.result) return;
-          const w = data.players.find((p) => p.id === pr.result.winnerId);
-          const l = data.players.find((p) => p.id === pr.result.loserId);
-          if (!w || !l) return;
-          batch.push({ w: w.name, l: l.name, ret: pr.result.method === "retirement" });
+        pairsByLength(entry, data).forEach((g) => {
+          const batch = [];
+          g.pairs.forEach((pr) => {
+            if (!pr.result) return;
+            const w = data.players.find((p) => p.id === pr.result.winnerId);
+            const l = data.players.find((p) => p.id === pr.result.loserId);
+            if (!w || !l) return;
+            batch.push({ w: w.name, l: l.name, ret: pr.result.method === "retirement" });
+          });
+          applyBatch(batch, g.matchLength, { date: ev.date, tournamentId: ev.id, tournamentName: ev.name, round: entry.round ?? idx + 1 }, participants, ev.weight);
         });
-        applyBatch(batch, ml, { date: ev.date, tournamentId: ev.id, tournamentName: ev.name, round: entry.round ?? idx + 1 }, participants, ev.weight);
       });
     } else if (ev.kind === "listMatch") {
       const d = ev.doc;

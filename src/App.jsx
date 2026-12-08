@@ -164,7 +164,15 @@ import {
   initialSeasonView,
 } from "./lib/seasonView.js";
 import { buildConsistencyReport, describeStaleReasons, shortTournamentLabel } from "./lib/consistency.js";
-import { generatePairings, replayPlayersFromHistory, computeTiebreaks, sortStandings } from "./lib/swiss.js";
+import { generatePairings, replayPlayersFromHistory, computeTiebreaks } from "./lib/swiss.js";
+import { KnockoutMatches } from "./components/KnockoutMatches.jsx";
+import { KnockoutStandings } from "./components/KnockoutStandings.jsx";
+import { eloBatchesOfEntry, pairsByLength } from "./lib/historyEntry.js";
+import {
+  KO_MIN_PLAYERS, KO_MAX_PLAYERS, bracketInfo, lengthKeysFor, cleanLengths, drawBracket, setKnockoutResult, clearKnockoutResult,
+  knockoutHistory, knockoutFinished, currentKnockoutRound, hasManualResults, knockoutStandings, knockoutRemaining,
+  tournamentRanking, bonusRoundsOf, lengthOfRound, matchesOfRound, matchStates, roundName as knockoutRoundName,
+} from "./lib/knockout.js";
 import { canAddLatePlayer, playersPresentInRound, lateEntryRound } from "./lib/lateEntry.js";
 import { LatePlayerAdd } from "./components/LatePlayerAdd.jsx";
 import { cleanEliminateAfter, loadedTotalRounds, eliminationState, pairingPool, tournamentEndsAfterRound, ELIMINATION_MAX } from "./lib/elimination.js";
@@ -301,6 +309,14 @@ export default function TournamentManager() {
   // totalRounds 0 = «until one is left» (lib/elimination.js).
   const [eliminateAfterLosses, setEliminateAfterLosses] = useState(null);
   const [matchLength, setMatchLength] = useState(7);
+  // 2026-12-08.02: tournament format — "swiss" (default) or "knockout"
+  // (bracket, lib/knockout.js); the bracket itself lives in `knockout`.
+  const [format, setFormat] = useState("swiss");
+  const isKO = format === "knockout";
+  const [knockout, setKnockoutState] = useState(null);
+  const knockoutRef = useRef(null);
+  const setKnockout = (v) => { knockoutRef.current = v; setKnockoutState(v); };
+  const [koLengths, setKoLengths] = useState({ qf: null, sf: null, final: null }); // setup only (null = «Μήκος αγώνα»)
   const [sideBets, setSideBets] = useState([]);
   const [calcuttaEntries, setCalcuttaEntries] = useState([]);
   // 5B.4: the tournament's copy of its competition's finances (null = before 5B.4 / not started)
@@ -546,7 +562,9 @@ export default function TournamentManager() {
   const [sysLoaded, setSysLoaded] = useState(false); // the system document has been read
   const sn = (id) => seasonName(sysState, id); // 5B.2β: display name of a season id
   // 5B.4: finances of the open tournament (its copy, or the competition switch before it starts)
-  const tFin = financeCopy ? tournamentFinance(financeCopy, competitionId) : { ...tournamentFinance(null, competitionId), enabled: competitionHasFinance(competitionsFrom(sysState).find((c) => c.id === competitionId)) };
+  const tFinBase = financeCopy ? tournamentFinance(financeCopy, competitionId) : { ...tournamentFinance(null, competitionId), enabled: competitionHasFinance(competitionsFrom(sysState).find((c) => c.id === competitionId)) };
+  // 2026-12-08.02: a knockout has no finances (prizes, Calcutta, side bets).
+  const tFin = isKO ? { ...tFinBase, enabled: false } : tFinBase;
   // 5C: may the signed-in administrator edit things of this competition?
   const canEditCompetition = (compId) => {
     if (isSuper) return true;
@@ -896,7 +914,12 @@ export default function TournamentManager() {
       if (liveT) {
         try {
           const d = await loadTournamentForDisplay(liveT.id);
-          const prs = (d && d.currentPairings && d.currentPairings.pairs) || [];
+          let prs = (d && d.currentPairings && d.currentPairings.pairs) || [];
+          // 2026-12-08.02: a knockout's current round — the matches to be played.
+          if (d && d.format === "knockout" && d.knockout) {
+            const st = matchStates(d.knockout);
+            prs = matchesOfRound(d.knockout, d.round || 1).filter((m) => st[m.id].status !== "void" && !(m.result && (m.result.method === "bye" || m.result.method === "walkover")));
+          }
           if (!cancelled) setHomeLive({ id: liveT.id, name: liveT.name, round: d?.round || 1, totalRounds: d?.totalRounds || liveT.totalRounds, players: (d?.players || []).length, done: prs.filter((p) => p.result).length, total: prs.length });
         } catch { if (!cancelled) setHomeLive(null); }
       } else if (!cancelled) setHomeLive(null);
@@ -916,7 +939,7 @@ export default function TournamentManager() {
         }
         try {
           const d = await loadTournamentForDisplay(t.id);
-          const rows = sortStandings(d?.players || [], undefined, eliminationState(d?.players || [], d?.eliminateAfterLosses));
+          const rows = tournamentRanking(d || {}, d?.players || []);
           out.push({
             id: t.id, name: t.name, date: t.date, imported: false,
             winner: rows[0] ? rows.filter((r) => r.rank === 1).map((r) => r.name).join(" · ") : null,
@@ -982,15 +1005,16 @@ export default function TournamentManager() {
 
   // #region Τουρνουά & γύροι
   function currentSnapshot() {
-    return { tournamentName, totalRounds, ...(eliminateAfterLosses ? { eliminateAfterLosses } : {}), matchLength, seasonYear, competitionId, organisation, organisationClubId, calendarEntryId, liveStandingsEnabled, isOfficial, sideBets, calcuttaEntries, finance: financeCopyRef.current, phase, players, round, currentPairings, history, createdAt };
+    return { tournamentName, totalRounds, ...(eliminateAfterLosses ? { eliminateAfterLosses } : {}), ...(format === "knockout" ? { format, knockout: knockoutRef.current } : {}), matchLength, seasonYear, competitionId, organisation, organisationClubId, calendarEntryId, liveStandingsEnabled, isOfficial, sideBets, calcuttaEntries, finance: financeCopyRef.current, phase, players, round, currentPairings, history, createdAt };
   }
 
-  async function persistCurrent(nextPhase, nextRound, nextPlayers, nextPairings, nextHistory, nextSideBets = sideBets, nextCalcuttaEntries = calcuttaEntries, nextTotalRounds = totalRounds) {
+  async function persistCurrent(nextPhase, nextRound, nextPlayers, nextPairings, nextHistory, nextSideBets = sideBets, nextCalcuttaEntries = calcuttaEntries, nextTotalRounds = totalRounds, override = {}) {
     if (!tournamentId) return;
     const snapshot = {
       tournamentName,
       totalRounds: nextTotalRounds,
       ...(eliminateAfterLosses ? { eliminateAfterLosses } : {}),
+      ...(format === "knockout" ? { format: "knockout", knockout: knockoutRef.current } : {}),
       matchLength,
       seasonYear,
       competitionId,
@@ -1008,6 +1032,7 @@ export default function TournamentManager() {
       currentPairings: nextPairings,
       history: nextHistory,
       createdAt,
+      ...override, // 2026-12-08.02: values set in the same step (knockout start)
     };
     if (!(await saveTournamentData(tournamentId, snapshot))) reportSaveFailure(`Τουρνουά «${tournamentName || tournamentId}»`);
     setArchive((prev) => {
@@ -1022,6 +1047,7 @@ export default function TournamentManager() {
         seasonYear,
         competitionId,
         calendarEntryId: calendarEntryId || null,
+        ...(format === "knockout" ? { format: "knockout" } : {}),
       });
       saveIndexChecked(next);
       return next;
@@ -1081,6 +1107,9 @@ export default function TournamentManager() {
     setTotalRounds(5);
     setEliminateAfterLosses(null);
     setMatchLength(7);
+    setFormat("swiss");
+    setKnockout(null);
+    setKoLengths({ qf: null, sf: null, final: null });
     setSideBets([]);
     setCalcuttaEntries([]);
     setFinanceCopy(null);
@@ -1393,6 +1422,10 @@ export default function TournamentManager() {
       showToast(`Η σεζόν ${sn(seasonYear)} είναι κλειδωμένη — διάλεξε άλλη σεζόν ή ημερομηνία.`);
       return;
     }
+    if (isKO) {
+      startKnockout();
+      return;
+    }
     if (players.length < 3) return;
     // 2026-12-07.04: with elimination only the active players are drawn.
     const pool = pairingPool(players, eliminateAfterLosses);
@@ -1410,6 +1443,139 @@ export default function TournamentManager() {
     persistCurrent("tournament", 1, players, pairing, []);
     // The bye (and any pair already decided by the draw) counts from the start of the round.
     if (pairing.bye || pairing.pairs.some((pr) => pr.result)) scheduleLiveSeason(players, [], 1, pairing);
+  }
+
+  /* ---- knockout (2026-12-08.02, lib/knockout.js) ---- */
+
+  /** Lengths of a bracket from the setup: «Μήκος αγώνα» (matchLength) is the
+   * base, the quarter-finals / semi-finals / final have their own. */
+  function setupKnockoutLengths(size) {
+    return cleanLengths({ ...koLengths, base: matchLength }, size);
+  }
+
+  function startKnockout() {
+    const n = players.length;
+    if (n < KO_MIN_PLAYERS || n > KO_MAX_PLAYERS) {
+      showToast(`Το νοκ-άουτ χρειάζεται ${KO_MIN_PLAYERS} έως ${KO_MAX_PLAYERS} παίκτες.`);
+      return;
+    }
+    const info = bracketInfo(n);
+    const ko = drawBracket(players.map((p) => p.id), setupKnockoutLengths(info.size));
+    const hist = knockoutHistory(ko);
+    const replayed = replayPlayersFromHistory(players, hist);
+    const r = currentKnockoutRound(ko);
+    const ml = ko.lengths.base ?? lengthOfRound(ko, 1);
+    // No finances, no live standings, no elimination in a knockout.
+    setFinanceCopy(null);
+    setEliminateAfterLosses(null);
+    setLiveStandingsEnabled(false);
+    setKnockout(ko);
+    setTotalRounds(ko.rounds);
+    setMatchLength(ml);
+    setPlayers(replayed);
+    setHistory(hist);
+    setRound(r);
+    setCurrentPairings(null);
+    setPhase("tournament");
+    setView("pairings");
+    persistCurrent("tournament", r, replayed, null, hist, sideBets, calcuttaEntries, ko.rounds, { matchLength: ml, liveStandingsEnabled: false, finance: null });
+  }
+
+  /** Applies a changed bracket: the history = its completed rounds (Swiss
+   * shape), the players replayed from it; a round that has just been
+   * completed writes its ELO (serial writer), a change in a round already
+   * in the history only warns (Recompute), as in the Swiss. */
+  function applyKnockoutChange(nextKo) {
+    if (!nextKo) {
+      showToast("Το αποτέλεσμα δεν μπορεί να αλλάξει: ο επόμενος αγώνας έχει ήδη αποτέλεσμα.");
+      return;
+    }
+    if (!tournamentEditable()) return;
+    const oldHist = history;
+    const newHist = knockoutHistory(nextKo);
+    const replayed = replayPlayersFromHistory(players, newHist);
+    const r = currentKnockoutRound(nextKo);
+    setKnockout(nextKo);
+    setHistory(newHist);
+    setPlayers(replayed);
+    setRound(r);
+    persistCurrent(phase, r, replayed, null, newHist);
+    const oldByRound = new Map(oldHist.map((h) => [h.round, JSON.stringify(h)]));
+    const added = newHist.filter((h) => !oldByRound.has(h.round));
+    const changed = oldHist.some((h) => {
+      const nh = newHist.find((x) => x.round === h.round);
+      return !nh || JSON.stringify(nh) !== oldByRound.get(h.round);
+    });
+    if (phase === "tournament" && added.length > 0 && countsTowardRatings({ isOfficial, competitionId })) {
+      const byIdNow = {};
+      replayed.forEach((p) => { byIdNow[p.id] = p; });
+      eloWriterRef.current.now(() =>
+        loadEloStrict()
+          .then((elo) => {
+            added.forEach((entry) => {
+              eloBatchesOfEntry(entry, byIdNow, { matchLength }).forEach((b) => applyEloRoundBatch(elo, b.matches, b.matchLength, eloWeightOf(sysState, seasonYear)));
+            });
+            markEloApplied(elo, tournamentId, tournamentName, "live");
+            return saveEloChecked(elo).then((ok) => {
+              if (ok) showFreshElo(elo);
+              return ok;
+            });
+          })
+          .catch(() => {
+            reportSaveFailure("Κατάταξη ELO (νοκ-άουτ) — η ELO δεν διαβάστηκε, δεν γράφτηκε τίποτα· τρέξε Recompute");
+            return false;
+          })
+      );
+    }
+    if (changed) {
+      setNotice("Η διόρθωση αποθηκεύτηκε στο τουρνουά — αλλά το ELO ΔΕΝ ενημερώθηκε αυτόματα. Πάτα «Recompute» στη Διαχείριση → Κατατάξεις ELO (και, για τη Βαθμολογία, «Recompute Βαθμολογίας» στη σελίδα της διοργάνωσης) για να συγχρονιστεί.");
+    }
+  }
+
+  function setKnockoutMatchResult(matchId, winnerId, loserId, method) {
+    applyKnockoutChange(setKnockoutResult(knockout, matchId, { winnerId, loserId, method }));
+  }
+
+  function clearKnockoutMatchResult(matchId) {
+    applyKnockoutChange(clearKnockoutResult(knockout, matchId));
+  }
+
+  /** New draw: only before any result given by the administrator — back to
+   * Setup, as the Swiss «new draw» of round 1. */
+  function redrawKnockout() {
+    if (!knockout || hasManualResults(knockout)) return;
+    const base = replayPlayersFromHistory(players, []);
+    setKnockout(null);
+    setHistory([]);
+    setPlayers(base);
+    setRound(1);
+    setCurrentPairings(null);
+    setPhase("setup");
+    persistCurrent("setup", 1, base, null, []);
+  }
+
+  /** The end (final and third-place match decided): the ELO is already in
+   * (per round); the season standings, where the competition keeps them,
+   * are written now — never the completion bonus. */
+  async function finishKnockout(updateSeasonRequested) {
+    if (!knockout || !knockoutFinished(knockout)) return;
+    const standingsCount = competitionHasStandings(competitionById(competitionId));
+    await eloWriterRef.current.now(async () => true); // the last round's ELO first
+    setPhase("finished");
+    setView("standings");
+    await persistCurrent("finished", round, players, null, history, sideBets, calcuttaEntries, knockout.rounds);
+    let msg;
+    if (updateSeasonRequested && standingsCount) {
+      const ok = await liveSeasonWriterRef.current.now(seasonWriteJob(players, false, 0));
+      msg = ok ? "" : "Η Βαθμολογία δεν ενημερώθηκε μετά από δύο προσπάθειες· τρέξε «Recompute Βαθμολογίας» στη σελίδα της διοργάνωσης.";
+      if (ok) showToast("Η Βαθμολογία ενημερώθηκε.");
+    } else if (standingsCount) {
+      msg = "Το τουρνουά τελείωσε. Η Βαθμολογία δεν ενημερώθηκε, όπως ζήτησες· αν το τουρνουά είναι επίσημο, θα μετρήσει στο επόμενο Recompute.";
+    } else {
+      msg = "Το τουρνουά τελείωσε.";
+    }
+    setNotice(msg);
+    refreshHealth();
   }
 
   /* ---- tournament phase ---- */
@@ -1610,7 +1776,7 @@ export default function TournamentManager() {
         }
         if (elo) {
           newHistory.forEach((entry) => {
-            applyEloRoundBatch(elo, buildEloRoundMatches(entry.pairs, byId), matchLength, eloWeightOf(sysState, seasonYear));
+            eloBatchesOfEntry(entry, byId, { matchLength }).forEach((b) => applyEloRoundBatch(elo, b.matches, b.matchLength, eloWeightOf(sysState, seasonYear)));
           });
           markEloApplied(elo, tournamentId, tournamentName, "end");
           if (await saveEloChecked(elo)) showFreshElo(elo);
@@ -1945,6 +2111,8 @@ export default function TournamentManager() {
         setTotalRounds(loadedTotalRounds(data));
         setEliminateAfterLosses(cleanEliminateAfter(data.eliminateAfterLosses));
         setMatchLength(data.matchLength || 7);
+        setFormat(data.format === "knockout" ? "knockout" : "swiss");
+        setKnockout(data.format === "knockout" ? data.knockout || null : null);
         setSideBets(data.sideBets || []);
         setCalcuttaEntries(data.calcuttaEntries || []);
         setFinanceCopy(data.finance || null);
@@ -1985,6 +2153,8 @@ export default function TournamentManager() {
     setTotalRounds(loadedTotalRounds(data));
     setEliminateAfterLosses(cleanEliminateAfter(data.eliminateAfterLosses));
     setMatchLength(data.matchLength || 7);
+    setFormat(data.format === "knockout" ? "knockout" : "swiss");
+    setKnockout(data.format === "knockout" ? data.knockout || null : null);
     setSideBets(data.sideBets || []);
     setCalcuttaEntries(data.calcuttaEntries || []);
     setFinanceCopy(data.finance || null);
@@ -2648,7 +2818,7 @@ export default function TournamentManager() {
           const key = normalizeName(p.name);
           if (!season.players[key]) season.players[key] = { name: displayNameFor(key, p.name), entries: {} };
           season.players[key].name = displayNameFor(key, p.name);
-          season.players[key].entries[t.id] = { tournamentName: data.tournamentName, date: data.createdAt, ...seasonEntryFromMatchLog(p, data.totalRounds) };
+          season.players[key].entries[t.id] = { tournamentName: data.tournamentName, date: data.createdAt, ...seasonEntryFromMatchLog(p, bonusRoundsOf(data)) };
         });
       }
     }
@@ -2801,8 +2971,9 @@ export default function TournamentManager() {
 
       // 1. Top finishers of this specific tournament. "Winner(s) of the
       // day" = only players with a perfect record (wins === totalRounds).
-      const perfectWinners = players.filter((p) => p.wins === totalRounds);
-      const runnersUp = totalRounds > 1 ? players.filter((p) => p.wins === totalRounds - 1) : [];
+      // 2026-12-08.02: a knockout's are the winner and the runner-up of the final.
+      const perfectWinners = koData ? standings.filter((r) => r.rank === 1) : players.filter((p) => p.wins === totalRounds);
+      const runnersUp = koData ? standings.filter((r) => r.rank === 2) : totalRounds > 1 ? players.filter((p) => p.wins === totalRounds - 1) : [];
 
       // 2. Season Standings: compare with vs. without this tournament's entries.
       const seasonFull = await loadSeason(seasonYear);
@@ -2837,15 +3008,17 @@ export default function TournamentManager() {
         const data = await fetchTournamentData(t.id);
         if (!data || !data.history) continue;
         data.history.forEach((entry) => {
-          const roundMatches = [];
-          entry.pairs.forEach((pr) => {
-            if (!pr.result) return;
-            const w = data.players.find((p) => p.id === pr.result.winnerId);
-            const l = data.players.find((p) => p.id === pr.result.loserId);
-            if (!w || !l) return;
-            roundMatches.push({ w: w.name, l: l.name, ret: pr.result.method === "retirement" });
+          pairsByLength(entry, data).forEach((g) => {
+            const roundMatches = [];
+            g.pairs.forEach((pr) => {
+              if (!pr.result) return;
+              const w = data.players.find((p) => p.id === pr.result.winnerId);
+              const l = data.players.find((p) => p.id === pr.result.loserId);
+              if (!w || !l) return;
+              roundMatches.push({ w: w.name, l: l.name, ret: pr.result.method === "retirement" });
+            });
+            applyEloRoundBatch(eloBefore, roundMatches, g.matchLength, eloWeightOf(sysState, t.seasonYear));
           });
-          applyEloRoundBatch(eloBefore, roundMatches, data.matchLength || 7, eloWeightOf(sysState, t.seasonYear));
         });
       }
       const eloNow = await loadElo();
@@ -3179,7 +3352,7 @@ export default function TournamentManager() {
               }
             });
           }
-          applyEloRoundBatch(eloRunning, buildEloRoundMatches(entry.pairs, byId), data.matchLength || 7, eloWeightOf(sysState, t.seasonYear));
+          eloBatchesOfEntry(entry, byId, data).forEach((b) => applyEloRoundBatch(eloRunning, b.matches, b.matchLength, eloWeightOf(sysState, t.seasonYear)));
         });
         if (inSeason) {
           (data.players || []).forEach((p) => {
@@ -3249,7 +3422,7 @@ export default function TournamentManager() {
         const feedsElo = countsTowardRatings(t);
         if (!tournamentInScope(t, scope) || (competition !== "all" && (t.competitionId || DEFAULT_COMPETITION_ID) !== competition)) {
           if (feedsElo && data.history) {
-            data.history.forEach((entry) => applyEloRoundBatch(eloRunning, buildEloRoundMatches(entry.pairs, byId), data.matchLength || 7, eloWeightOf(sysState, t.seasonYear)));
+            data.history.forEach((entry) => eloBatchesOfEntry(entry, byId, data).forEach((b) => applyEloRoundBatch(eloRunning, b.matches, b.matchLength, eloWeightOf(sysState, t.seasonYear))));
           }
           continue;
         }
@@ -3277,7 +3450,7 @@ export default function TournamentManager() {
         // Tournament title — only for tournaments that have actually
         // finished; an in-progress test tournament has no real winner yet.
         if (data.phase === "finished") {
-          const standings = sortStandings(tPlayers, undefined, eliminationState(tPlayers, data.eliminateAfterLosses));
+          const standings = tournamentRanking(data, tPlayers);
           if (standings.length > 0) {
             const winner = standings[0];
             const key = normalizeName(winner.name);
@@ -3300,7 +3473,7 @@ export default function TournamentManager() {
         // ELO running total + leader snapshot for this tournament
         if (data.history && feedsElo) {
           data.history.forEach((entry) => {
-            applyEloRoundBatch(eloRunning, buildEloRoundMatches(entry.pairs, byId), data.matchLength || 7, eloWeightOf(sysState, t.seasonYear));
+            eloBatchesOfEntry(entry, byId, data).forEach((b) => applyEloRoundBatch(eloRunning, b.matches, b.matchLength, eloWeightOf(sysState, t.seasonYear)));
           });
         }
         const eloValues = Object.entries(eloRunning.players);
@@ -3320,7 +3493,7 @@ export default function TournamentManager() {
           const wins = p.matchLog.filter((m) => m.method === "normal" && m.result === "win").length;
           const matches = p.matchLog.filter((m) => m.method !== "bye" && m.method !== "retirement_win").length;
           const normalMatches = p.matchLog.filter((m) => m.method === "normal").length;
-          seasonRunning.players[key].entries[t.id] = { points: p.wins, wins, matches, normalMatches, allRounds: playedAllRounds(p, data.totalRounds) };
+          seasonRunning.players[key].entries[t.id] = { points: p.wins, wins, matches, normalMatches, allRounds: playedAllRounds(p, bonusRoundsOf(data)) };
         });
         if (!h2hRunningByYear[runYear]) h2hRunningByYear[runYear] = {};
         addTournamentHeadToHead(h2hRunningByYear[runYear], tPlayers);
@@ -3564,9 +3737,11 @@ export default function TournamentManager() {
       </>
   );
   // 2026-12-07.04: elimination tournaments rank those still in first.
-  const elimState = eliminationState(players, eliminateAfterLosses);
-  const standings = sortStandings(players, tiebreaks, elimState);
-  const stillIn = elimState ? Object.values(elimState).filter((e) => e.active).length : null;
+  const elimState = isKO ? null : eliminationState(players, eliminateAfterLosses);
+  // 2026-12-08.02: one place for the ranking (knockout standings or Swiss order).
+  const koData = isKO && knockout ? { format: "knockout", knockout } : null;
+  const standings = koData ? tournamentRanking(koData, players) : tournamentRanking({ eliminateAfterLosses }, players, tiebreaks);
+  const stillIn = koData ? knockoutRemaining(standings) : elimState ? Object.values(elimState).filter((e) => e.active).length : null;
   // Does the tournament end once the live round is closed (with its results so far)?
   const endsAfterThisRound = (() => {
     if (!eliminateAfterLosses) return round >= totalRounds;
@@ -3575,9 +3750,22 @@ export default function TournamentManager() {
     return tournamentEndsAfterRound({ n: eliminateAfterLosses, totalRounds, round, playersAfter: after });
   })();
   // Header line: «Swiss, 5 γύροι» or «Αποκλεισμός με 2 ήττες, μέχρι να μείνει ένας».
-  const formatLine = eliminateAfterLosses
-    ? `${L.tElimMeta(eliminateAfterLosses)}, ${phase === "finished" ? L.tRoundsN(totalRounds) : totalRounds ? L.tMaxRounds(totalRounds) : L.tUntilOne}`
-    : L.tSwissRounds(totalRounds);
+  const formatLine = koData
+    ? L.koFinalTo(knockout.lengths.final)
+    : eliminateAfterLosses
+      ? `${L.tElimMeta(eliminateAfterLosses)} · ${phase === "finished" ? L.tRoundsN(totalRounds) : totalRounds ? L.tMaxRounds(totalRounds) : L.tUntilOne}`
+      : L.tSwissRounds(totalRounds);
+  // Knockout counters: the current round's name and its matches decided.
+  const koCounters = (() => {
+    if (!koData) return null;
+    const states = matchStates(knockout);
+    const ms = matchesOfRound(knockout, round).filter((m) => states[m.id].status !== "void" && !(m.result && (m.result.method === "bye" || m.result.method === "walkover")));
+    const done = ms.filter((m) => m.result).length;
+    return { roundLabel: koRoundName(round), done, total: ms.length };
+  })();
+  function koRoundName(r, isThird = false) {
+    return knockoutRoundName(r, knockout ? knockout.rounds : 1, L, isThird);
+  }
   const byId = {};
   players.forEach((p) => (byId[p.id] = p));
 
@@ -6234,10 +6422,17 @@ export default function TournamentManager() {
       ["Σεζόν", sn(seasonYear)],
       ["Διοργάνωση", comp ? `${comp.name} — ${COMPETITION_LEVEL_LABEL[comp.level] || comp.level}` : competitionName(comps, competitionId)],
       ["Σύλλογος της διοργάνωσης", (() => { const c = competitionById(competitionId); return c && c.ownerClubId ? clubDisplay(sysState, c.ownerClubId, "—") : "—"; })()],
-      ["Κατάσταση", phase === "finished" ? "Ολοκληρώθηκε" : totalRounds ? `Σε εξέλιξη — γύρος ${round} από ${totalRounds}` : `Σε εξέλιξη — γύρος ${round}`],
-      ["Γύροι", totalRounds || "μέχρι να μείνει ένας"],
-      ...(eliminateAfterLosses ? [["Αποκλεισμός", `μετά από ${eliminateAfterLosses} ${eliminateAfterLosses === 1 ? "ήττα" : "ήττες"}`]] : []),
-      ["Μήκος αγώνα", `${matchLength} πόντοι`],
+      ["Κατάσταση", phase === "finished" ? "Ολοκληρώθηκε" : koData ? `Σε εξέλιξη — ${koRoundName(round)}` : totalRounds ? `Σε εξέλιξη — γύρος ${round} από ${totalRounds}` : `Σε εξέλιξη — γύρος ${round}`],
+      // 2026-12-08.02: the format, and for a knockout the length per round.
+      ["Μορφή", koData ? L.koBracketN(knockout.size) : eliminateAfterLosses ? "Ελβετικό με αποκλεισμό" : "Ελβετικό"],
+      ...(koData ? [
+        ["Γύροι", `${knockout.rounds} + μικρός τελικός`],
+        [L.koLengths, Array.from({ length: knockout.rounds }, (_, i) => i + 1).map((r) => `${koRoundName(r)}: ${lengthOfRound(knockout, r)}`).concat(`${koRoundName(knockout.rounds, true)}: ${lengthOfRound(knockout, knockout.rounds, true)}`).join(" · ")],
+      ] : [
+        ["Γύροι", totalRounds || "μέχρι να μείνει ένας"],
+        ...(eliminateAfterLosses ? [["Αποκλεισμός", `μετά από ${eliminateAfterLosses} ${eliminateAfterLosses === 1 ? "ήττα" : "ήττες"}`]] : []),
+        ["Μήκος αγώνα", `${matchLength} πόντοι`],
+      ]),
       ["Παίκτες", players.length],
       ["Αγώνες με αποτέλεσμα", matchesPlayed],
       ["Επίσημο", isOfficial ? "Ναι (Official League day)" : "Όχι (δοκιμαστικό)"],
@@ -7424,6 +7619,7 @@ export default function TournamentManager() {
                 const elo = competitionInMainRanking(competitionId);
                 const st = competitionHasStandings(competitionById(competitionId));
                 if (!elo && !st) return "Η διοργάνωση δεν μετράει στην Πανελλήνια ELO ούτε έχει Βαθμολογία σεζόν· το τουρνουά απλώς ολοκληρώνεται, ό,τι κι αν απαντήσεις.";
+                if (isKO) return st ? "Ενημέρωση της Βαθμολογίας με τα αποτελέσματα αυτού του τουρνουά; (Η ELO έχει ήδη ενημερωθεί σε κάθε γύρο.)" : "Η ELO έχει ήδη ενημερωθεί σε κάθε γύρο. Ολοκλήρωση;";
                 if (liveStandingsEnabled) return st ? "Οριστική ενημέρωση της Βαθμολογίας με το τελικό αποτέλεσμα; (Η Βαθμολογία έχει ήδη ενημερωθεί με κάθε αποτέλεσμα και η ELO σε κάθε γύρο, λόγω live ενημέρωσης.)" : "Η ELO έχει ήδη ενημερωθεί σε κάθε γύρο (live ενημέρωση). Ολοκλήρωση;";
                 return `Ενημέρωση ${[elo && "της Πανελλήνιας ELO", st && "της Βαθμολογίας"].filter(Boolean).join(" και ")} με τα αποτελέσματα αυτού του τουρνουά;`;
               })()}
@@ -7433,7 +7629,8 @@ export default function TournamentManager() {
                 className="btn-secondary"
                 onClick={() => {
                   setConfirmingFinish(false);
-                  finalizeRoundAndAdvance(false);
+                  if (isKO) finishKnockout(false);
+                  else finalizeRoundAndAdvance(false);
                 }}
               >
                 Όχι, μόνο ολοκλήρωση
@@ -7442,7 +7639,8 @@ export default function TournamentManager() {
                 className="btn-primary"
                 onClick={() => {
                   setConfirmingFinish(false);
-                  finalizeRoundAndAdvance(true);
+                  if (isKO) finishKnockout(true);
+                  else finalizeRoundAndAdvance(true);
                 }}
               >
                 Ναι, ενημέρωση
@@ -8983,6 +9181,7 @@ export default function TournamentManager() {
                   {t.name}
                   {!t.isOfficial && <span className="status-chip test" style={{ marginLeft: 8 }}>{L.arTest}</span>}
                   {t.imported && <span className="status-chip imported" style={{ marginLeft: 8 }}>{L.arImported}</span>}
+                  {t.format === "knockout" && <span className="status-chip imported" style={{ marginLeft: 8 }}>{L.koFormat}</span>}
                 </span>
                 <span className="archive-meta">
                   <span className="cal-note">
@@ -9123,6 +9322,29 @@ export default function TournamentManager() {
             <div className="setup-grid">
             <div className="card setup-col">
               <h2 className="profile-section-title">Ρυθμίσεις</h2>
+              <div className="setup-field">
+                <label>Μορφή</label>
+                <select
+                  value={format}
+                  onChange={(e) => {
+                    const next = e.target.value === "knockout" ? "knockout" : "swiss";
+                    if (next === format) return;
+                    setFormat(next);
+                    if (next === "knockout") {
+                      // A knockout has no elimination, rounds or live standings.
+                      setEliminateAfterLosses(null);
+                      setLiveStandingsEnabled(false);
+                    } else {
+                      setTotalRounds(5);
+                      setLiveStandingsEnabled(true);
+                    }
+                  }}
+                  style={selectStyle}
+                >
+                  <option value="swiss">Ελβετικό</option>
+                  <option value="knockout">Νοκ-άουτ (ταμπλό)</option>
+                </select>
+              </div>
               {(() => {
                 const view = buildCalendarView(sysState, seasonYear, archive, calendarImports);
                 const options = view.filter((e) => !e.tournament || e.id === calendarEntryId);
@@ -9181,8 +9403,9 @@ export default function TournamentManager() {
                   <input type="text" value={tournamentName} onChange={(e) => setTournamentName(e.target.value)} placeholder="π.χ. 14ο Πανελλήνιο Πρωτάθλημα" />
                 </div>
               )}
+              {!isKO && (<>
               <div className="setup-field">
-                <label>Αποκλεισμός μετά από N ήττες</label>
+                <label>Αποκλεισμός</label>
                 <select
                   value={eliminateAfterLosses || ""}
                   onChange={(e) => {
@@ -9193,13 +9416,13 @@ export default function TournamentManager() {
                     setEliminateAfterLosses(n);
                   }}
                 >
-                  <option value="">Όχι — κανονικό Swiss</option>
+                  <option value="">Χωρίς αποκλεισμό</option>
                   {Array.from({ length: ELIMINATION_MAX }, (_, i) => i + 1).map((n) => (
-                    <option key={n} value={n}>{n} {n === 1 ? "ήττα (νοκ-άουτ)" : "ήττες"}</option>
+                    <option key={n} value={n}>Με {n} {n === 1 ? "ήττα" : "ήττες"}</option>
                   ))}
                 </select>
                 {eliminateAfterLosses && (
-                  <span className="cal-note">Νοκ-άουτ με ζευγαρώματα Swiss: όποιος φτάσει τις {eliminateAfterLosses} {eliminateAfterLosses === 1 ? "ήττα" : "ήττες"} (και η Α.Α. ή η διπλή Α.Α. μετράει ήττα) δεν ξαναμπαίνει στην κλήρωση. Ο παίκτης που απενεργοποιείται στην κατάταξη θεωρείται ότι αποχώρησε.</span>
+                  <span className="cal-note">Όποιος φτάσει τις {eliminateAfterLosses} {eliminateAfterLosses === 1 ? "ήττα" : "ήττες"} βγαίνει από την κλήρωση. Η Α.Α. και η διπλή Α.Α. μετράνε ως ήττα. Ο παίκτης που απενεργοποιείται θεωρείται ότι αποχώρησε.</span>
                 )}
               </div>
               <div className="setup-two">
@@ -9220,10 +9443,39 @@ export default function TournamentManager() {
                   )}
                 </div>
                 <div className="setup-field">
-                  <label>Μήκος (πόντοι)</label>
+                  <label>Μήκος αγώνα</label>
                   <input type="number" min={1} max={25} value={matchLength} onChange={(e) => setMatchLength(Math.max(1, Math.min(25, Number(e.target.value) || 7)))} />
                 </div>
               </div>
+              </>)}
+              {isKO && (() => {
+                const info = bracketInfo(players.length);
+                const keys = lengthKeysFor(info.size);
+                const lens = cleanLengths({ ...koLengths, base: matchLength }, info.size);
+                const labels = { base: "Μήκος αγώνα", qf: "Προημιτελικοί", sf: "Ημιτελικοί", final: "Τελικός" };
+                const setLen = (k, v) => {
+                  const n = Math.max(1, Math.min(25, Number(v) || 7));
+                  if (k === "base") setMatchLength(n);
+                  else setKoLengths((prev) => ({ ...prev, [k]: n }));
+                };
+                return (
+                  <div className="setup-field">
+                    <div className="setup-two" style={{ flexWrap: "wrap" }}>
+                      {keys.map((k) => (
+                        <div className="setup-field" key={k} style={{ minWidth: 110 }}>
+                          <label>{labels[k]}</label>
+                          <input type="number" min={1} max={25} value={lens[k]} onChange={(e) => setLen(k, e.target.value)} />
+                        </div>
+                      ))}
+                    </div>
+                    <span className="cal-note">
+                      {players.length >= KO_MIN_PLAYERS
+                        ? `Ταμπλό ${info.size} · ${info.byes} bye · ${info.rounds} γύροι + μικρός τελικός (στο μήκος των ημιτελικών). Τυχαία κλήρωση. Αν ο μικρός τελικός δεν γίνει, δώσε διπλή Α.Α. → κοινή 3η θέση.`
+                        : `Το νοκ-άουτ χρειάζεται ${KO_MIN_PLAYERS} έως ${KO_MAX_PLAYERS} παίκτες. Μήκη σε πόντους.`}
+                    </span>
+                  </div>
+                );
+              })()}
               <div className="setup-field">
                 <label className="setup-label-row">
                   <span>Διοργάνωση</span>
@@ -9251,10 +9503,12 @@ export default function TournamentManager() {
                 <input type="checkbox" checked={isOfficial} onChange={(e) => setIsOfficial(e.target.checked)} />
                 <span><strong>Επίσημη αγωνιστική</strong> <span className="setup-info" aria-label="Μετράει σε ELO και Βαθμολογία. Άφησέ το κενό για δοκιμαστικό τουρνουά."><Info size={14} /></span></span>
               </label>
+              {!isKO && (
               <label className="setup-check" title="Η Βαθμολογία ενημερώνεται με κάθε αποτέλεσμα, η ELO με κάθε γύρο.">
                 <input type="checkbox" checked={liveStandingsEnabled} onChange={(e) => setLiveStandingsEnabled(e.target.checked)} />
                 <span><strong>Ζωντανή ενημέρωση</strong> <span className="setup-info" aria-label="Η Βαθμολογία ενημερώνεται με κάθε αποτέλεσμα, η ELO με κάθε γύρο."><Info size={14} /></span></span>
               </label>
+              )}
             </div>
 
             <div className="card setup-col">
@@ -9352,8 +9606,14 @@ export default function TournamentManager() {
               </div>
 
               <div className="setup-start">
-                <span className="cal-note">{players.length < 3 ? "Χρειάζονται τουλάχιστον 3 παίκτες." : "Ο τελευταίος που προστέθηκε εμφανίζεται πρώτος."}</span>
-                <button className="btn-primary" disabled={players.length < 3} onClick={() => setConfirmingStart(true)}>
+                {(() => {
+                  const minP = isKO ? KO_MIN_PLAYERS : 3;
+                  const tooMany = isKO && players.length > KO_MAX_PLAYERS;
+                  return (
+                    <span className="cal-note">{players.length < minP ? `Χρειάζονται τουλάχιστον ${minP} παίκτες.` : tooMany ? `Το νοκ-άουτ δέχεται έως ${KO_MAX_PLAYERS} παίκτες.` : "Ο τελευταίος που προστέθηκε εμφανίζεται πρώτος."}</span>
+                  );
+                })()}
+                <button className="btn-primary" disabled={players.length < (isKO ? KO_MIN_PLAYERS : 3) || (isKO && players.length > KO_MAX_PLAYERS)} onClick={() => setConfirmingStart(true)}>
                   Έναρξη τουρνουά <ArrowRight size={16} />
                 </button>
               </div>
@@ -9369,19 +9629,29 @@ export default function TournamentManager() {
                   Το τουρνουά <strong>«{tournamentName || "Backgammon Tournament"}»</strong> πρόκειται να ξεκινήσει με <strong>{players.length} παίκτες</strong>.
                 </p>
                 <dl className="start-summary">
-                  <dt>Γύροι</dt><dd>{eliminateAfterLosses ? (totalRounds ? `το πολύ ${totalRounds}` : "μέχρι να μείνει ένας") : totalRounds} · αγώνες στους {matchLength} πόντους</dd>
+                  {isKO ? (() => {
+                    const info = bracketInfo(players.length);
+                    const lens = cleanLengths({ ...koLengths, base: matchLength }, info.size);
+                    const names = { base: "Πριν από τους προημιτελικούς", qf: "Προημιτελικοί", sf: "Ημιτελικοί και μικρός τελικός", final: "Τελικός" };
+                    return (<>
+                      <dt>Μορφή</dt><dd>Νοκ-άουτ · ταμπλό {info.size} · {info.byes} bye · τυχαία κλήρωση</dd>
+                      <dt>Μήκη</dt><dd>{lengthKeysFor(info.size).map((k) => `${names[k]}: ${lens[k]}`).join(" · ")}</dd>
+                    </>);
+                  })() : (
+                  <><dt>Γύροι</dt><dd>{eliminateAfterLosses ? (totalRounds ? `το πολύ ${totalRounds}` : "μέχρι να μείνει ένας") : totalRounds} · αγώνες στους {matchLength} πόντους</dd></>
+                  )}
                   {eliminateAfterLosses && (<><dt>Αποκλεισμός</dt><dd>Αποκλεισμός μετά από {eliminateAfterLosses} {eliminateAfterLosses === 1 ? "ήττα" : "ήττες"} · {totalRounds ? `το πολύ ${totalRounds} γύροι` : "μέχρι να μείνει ένας"}</dd></>)}
                   <dt>Ημερομηνία</dt><dd>{dateLong} · σεζόν {sn(seasonYear)}</dd>
                   {tFin.enabled && (<><dt>Side bet</dt><dd>{sideCount} παίκτες</dd></>)}
                   <dt>Μετράει σε</dt><dd>{countsText}</dd>
-                  <dt>Ζωντανή ενημέρωση</dt><dd>{liveStandingsEnabled ? "Ναι" : "Όχι"}</dd>
-                  {players.length % 2 === 1 && (<><dt>Bye</dt><dd>Μονός αριθμός — ένας παίκτης θα πάρει bye στον 1ο γύρο</dd></>)}
+                  {!isKO && (<><dt>Ζωντανή ενημέρωση</dt><dd>{liveStandingsEnabled ? "Ναι" : "Όχι"}</dd></>)}
+                  {!isKO && players.length % 2 === 1 && (<><dt>Bye</dt><dd>Μονός αριθμός — ένας παίκτης θα πάρει bye στον 1ο γύρο</dd></>)}
                 </dl>
-                <p style={{ margin: "14px 0 0", fontSize: 16, fontWeight: 600 }}>Θέλετε να προχωρήσουμε στην κλήρωση του 1ου γύρου;</p>
+                <p style={{ margin: "14px 0 0", fontSize: 16, fontWeight: 600 }}>{isKO ? "Θέλετε να προχωρήσουμε στην κλήρωση του ταμπλό;" : "Θέλετε να προχωρήσουμε στην κλήρωση του 1ου γύρου;"}</p>
                 <div className="start-actions">
                   <button className="btn-secondary" onClick={() => setConfirmingStart(false)}>Όχι, επιστροφή</button>
                   <button className="btn-primary" autoFocus onClick={() => { setConfirmingStart(false); startTournament(); }}>
-                    Ναι, κλήρωση 1ου γύρου
+                    {isKO ? "Ναι, κλήρωση ταμπλό" : "Ναι, κλήρωση 1ου γύρου"}
                   </button>
                 </div>
               </div>
@@ -9399,8 +9669,12 @@ export default function TournamentManager() {
           <TournamentHeader
             live
             name={tournamentName || "Backgammon Tournament"}
-            meta={[createdAt ? new Date(createdAt).toLocaleDateString(dloc) : null, L.tPlayersN(players.length), formatLine, L.tMatchLen(matchLength)].filter(Boolean).join(" · ")}
-            counters={[
+            meta={[createdAt ? new Date(createdAt).toLocaleDateString(dloc) : null, L.tPlayersN(players.length), formatLine, koData ? null : L.tMatchLen(matchLength)].filter(Boolean).join(" · ")}
+            counters={koCounters ? [
+              { label: L.tRound, value: koCounters.roundLabel },
+              { label: L.tRemaining, value: stillIn, of: players.length },
+              { label: L.tRoundMatches, value: koCounters.done, of: koCounters.total, bar: koCounters.total ? koCounters.done / koCounters.total : 0 },
+            ] : [
               { label: L.tRound, value: round, of: totalRounds || undefined },
               ...(elimState ? [{ label: L.tRemaining, value: stillIn, of: players.length }] : []),
               (() => {
@@ -9434,7 +9708,39 @@ export default function TournamentManager() {
 
             {view === "details" && renderTournamentDetailsTab()}
 
-            {view === "pairings" && (
+            {view === "pairings" && koData && (
+              <>
+                <KnockoutMatches
+                  knockout={knockout}
+                  byId={byId}
+                  ratingOf={(name) => eloData.players?.[normalizeName(name)]?.rating ?? ELO_INITIAL}
+                  canEdit={isAdmin}
+                  onSet={setKnockoutMatchResult}
+                  onClear={clearKnockoutMatchResult}
+                />
+                {isAdmin && (
+                  <div className="footer-actions">
+                    {knockoutFinished(knockout) && (
+                      <button className="btn-primary" onClick={() => setConfirmingFinish(true)}>
+                        Ολοκλήρωση τουρνουά <ArrowRight size={16} />
+                      </button>
+                    )}
+                    {!hasManualResults(knockout) && (!confirmingRedraw ? (
+                      <button className="btn-ghost" onClick={() => setConfirmingRedraw(true)}>
+                        <RotateCcw size={14} /> Νέα κλήρωση
+                      </button>
+                    ) : (
+                      <span style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, fontSize: 13, color: "var(--muted)" }}>
+                        Διαγραφή της κλήρωσης και επιστροφή στη λίστα παικτών;
+                        <button className="btn-secondary" onClick={() => setConfirmingRedraw(false)}>Άκυρο</button>
+                        <button className="btn-primary" onClick={() => { redrawKnockout(); setConfirmingRedraw(false); }}>Ναι, νέα κλήρωση</button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+            {view === "pairings" && !koData && (
               <>
                 {isAdmin && (
                 <label className="live-toggle">
@@ -9620,7 +9926,8 @@ export default function TournamentManager() {
               </>
             )}
 
-            {view === "standings" && <StandingsTable standings={standings} tiebreaks={tiebreaks} L={L} totalRounds={totalRounds || round} eliminateAfter={eliminateAfterLosses} sideBets={tFin.enabled ? sideBets : []} isAdmin={isAdmin} inProgress onToggleExclusion={toggleExclusion} onOpenPlayer={(k) => registry.players[k] && openPlayerDetail(k)} />}
+            {view === "standings" && koData && <KnockoutStandings rows={standings} rounds={knockout.rounds} onOpenPlayer={(k) => registry.players[k] && openPlayerDetail(k)} />}
+            {view === "standings" && !koData && <StandingsTable standings={standings} tiebreaks={tiebreaks} L={L} totalRounds={totalRounds || round} eliminateAfter={eliminateAfterLosses} sideBets={tFin.enabled ? sideBets : []} isAdmin={isAdmin} inProgress onToggleExclusion={toggleExclusion} onOpenPlayer={(k) => registry.players[k] && openPlayerDetail(k)} />}
             {view === "finance" && isAdmin && tFin.enabled && (
               <FinanceTab
               players={players} totalRounds={totalRounds} isAdmin={isAdmin}
@@ -9644,7 +9951,7 @@ export default function TournamentManager() {
         <>
           <TournamentHeader
             name={tournamentName || "Backgammon Tournament"}
-            meta={[createdAt ? new Date(createdAt).toLocaleDateString(dloc) : null, L.tPlayersN(players.length), formatLine, L.tMatchLen(matchLength)].filter(Boolean).join(" · ")}
+            meta={[createdAt ? new Date(createdAt).toLocaleDateString(dloc) : null, L.tPlayersN(players.length), formatLine, koData ? null : L.tMatchLen(matchLength)].filter(Boolean).join(" · ")}
             counters={[{ label: L.tRounds, value: totalRounds, of: totalRounds }, { label: L.tPlayers, value: players.length, of: players.length }]}
           />
           <div className="content" style={{ maxWidth: 1600 }}>
@@ -9657,8 +9964,8 @@ export default function TournamentManager() {
             <div className="winner-banner">
               <Trophy size={34} className="trophy" />
               <p className="sub">{L.tWinner}</p>
-              <p className="name">{standings[0]?.shared ? standings.filter((p) => p.rank === 1).map((p) => pn(p.name)).join(" · ") : pn(standings[0]?.name)}</p>
-              {winnerTieLine(standings, L) && <p className="sub">{winnerTieLine(standings, L)}</p>}
+              <p className="name">{koData ? (standings[0]?.rank === 1 ? pn(standings[0].name) : L.koNoWinner) : standings[0]?.shared ? standings.filter((p) => p.rank === 1).map((p) => pn(p.name)).join(" · ") : pn(standings[0]?.name)}</p>
+              {!koData && winnerTieLine(standings, L) && <p className="sub">{winnerTieLine(standings, L)}</p>}
             </div>
 
             {isAdmin && (
@@ -9700,7 +10007,18 @@ export default function TournamentManager() {
 
             {view === "details" && renderTournamentDetailsTab()}
 
-            {view === "pairings" && (
+            {view === "pairings" && koData && (
+              <KnockoutMatches
+                knockout={knockout}
+                byId={byId}
+                ratingOf={(name) => eloData.players?.[normalizeName(name)]?.rating ?? ELO_INITIAL}
+                canEdit={isAdmin}
+                allowClear={false}
+                onSet={setKnockoutMatchResult}
+                onClear={clearKnockoutMatchResult}
+              />
+            )}
+            {view === "pairings" && !koData && (
               <>
                 <div className="round-pills">
                   {availableRounds.map((r) => (
@@ -9808,7 +10126,8 @@ export default function TournamentManager() {
               </>
             )}
 
-            {view === "standings" && <StandingsTable standings={standings} tiebreaks={tiebreaks} L={L} totalRounds={totalRounds || round} eliminateAfter={eliminateAfterLosses} sideBets={tFin.enabled ? sideBets : []} isAdmin={isAdmin} onToggleExclusion={toggleExclusion} onOpenPlayer={(k) => registry.players[k] && openPlayerDetail(k)} />}
+            {view === "standings" && koData && <KnockoutStandings rows={standings} rounds={knockout.rounds} onOpenPlayer={(k) => registry.players[k] && openPlayerDetail(k)} />}
+            {view === "standings" && !koData && <StandingsTable standings={standings} tiebreaks={tiebreaks} L={L} totalRounds={totalRounds || round} eliminateAfter={eliminateAfterLosses} sideBets={tFin.enabled ? sideBets : []} isAdmin={isAdmin} onToggleExclusion={toggleExclusion} onOpenPlayer={(k) => registry.players[k] && openPlayerDetail(k)} />}
             {view === "finance" && isAdmin && tFin.enabled && (
               <FinanceTab
               players={players} totalRounds={totalRounds} isAdmin={isAdmin}

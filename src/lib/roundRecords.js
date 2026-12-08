@@ -1,3 +1,5 @@
+import { byesOf } from "./historyEntry.js";
+
 /* ---------------------------------------------------------------------- */
 /* Ρεκόρ «πριν από τον γύρο» και σειρά των αγώνων (build 2026-11-09.03).  */
 /* Μόνο για εμφάνιση: δεν αγγίζει ζευγαρώσεις, νίκες ή κριτήρια.          */
@@ -19,7 +21,7 @@ export function recordsBeforeRound(history, round) {
         push(r.winnerId, "W");
         push(r.loserId, "L");
       });
-      if (h.bye) push(h.bye, "W");
+      byesOf(h).forEach((id) => push(id, "W"));
     });
   return rec;
 }
