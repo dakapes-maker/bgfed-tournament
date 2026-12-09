@@ -7746,6 +7746,8 @@ export default function TournamentManager() {
                                       {p.countedIds.has(e.tournamentId) ? <Check size={12} style={{ marginRight: 6 }} color="var(--win)" /> : null}
                                       {importDocs[e.tournamentId] ? (
                                         <button className="history-link" style={{ fontWeight: "inherit" }} onClick={() => openImportPublic(e.tournamentId, { kind: "season" })} title="Εισαγόμενο τουρνουά — άνοιγμα">{e.tournamentName}</button>
+                                      ) : archive.some((t) => t.id === e.tournamentId && t.status === "Completed") ? (
+                                        <button className="history-link" style={{ fontWeight: "inherit" }} onClick={() => openArchived(e.tournamentId)} title={L.openTournament}>{e.tournamentName}</button>
                                       ) : e.tournamentName}{" "}<span style={{ color: "var(--muted)", fontWeight: 400 }}>({formatDate(e.date)})</span>
                                     </span>
                                     <span className="entry-breakdown">
