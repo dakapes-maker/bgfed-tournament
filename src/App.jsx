@@ -414,6 +414,17 @@ export default function TournamentManager() {
   const [showGuests, setShowGuests] = useState(false); // dry-run of the registry numbers
   const [rulesDraft, setRulesDraft] = useState(null); // { year, bestOf, cutoffR32, cutoffR48 } while editing season rules
   const [players, setPlayers] = useState([]);
+  // 2026-12-10: the id counter never falls behind the ids already in the
+  // tournament (a tournament reopened after a reload starts the counter at 0,
+  // so a new player could get an existing id, e.g. "p5", and replace a player).
+  useEffect(() => {
+    let max = idRef.current;
+    for (const p of players) {
+      const m = /^p(\d+)$/.exec(p && p.id);
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+    idRef.current = max;
+  }, [players]);
   const [round, setRound] = useState(1);
   const [currentPairings, setCurrentPairings] = useState(null);
   const [history, setHistory] = useState([]);
