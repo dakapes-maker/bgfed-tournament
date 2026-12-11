@@ -112,3 +112,52 @@ export function TrashRow({ entry, busy, action, onAction, onRestore, onPurge, on
     </div>
   );
 }
+
+/* «Άδειασμα κάδου» (build 2026-12-11.01): permanent deletion of every
+ * unofficial tournament in the trash with one confirmation. Only for the
+ * super administrator; a warning («Είστε σίγουροι;») and an Export All
+ * Data of the last 24 hours. Official ones are skipped — they first need
+ * «Σήμανση ως ανεπίσημο». */
+export function EmptyTrashControl({ count, officialCount, exportFresh, lastExportAt, onExport, onConfirm, busy }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (count === 0) setOpen(false);
+  }, [count]);
+  if (count === 0) return null;
+
+  if (!open) {
+    return (
+      <button className="btn-ghost" disabled={busy} onClick={() => setOpen(true)}>
+        <Trash2 size={14} /> Άδειασμα κάδου
+      </button>
+    );
+  }
+  return (
+    <div className="delete-confirm" style={{ flexDirection: "column", alignItems: "stretch", gap: 10, width: "100%" }}>
+      <span>
+        Πάτε να διαγράψετε <strong>οριστικά</strong> {count} τουρνουά του κάδου. Δεν αναιρείται. Είστε σίγουροι;
+      </span>
+      {officialCount > 0 && (
+        <span>
+          Μένουν {officialCount} επίσημα — θέλουν πρώτα «Σήμανση ως ανεπίσημο».
+        </span>
+      )}
+      <span>
+        {exportFresh ? (
+          <>✓ Backup {formatDate(lastExportAt)}</>
+        ) : (
+          <>
+            Πλήρες backup:{" "}
+            <button className="btn-secondary" disabled={busy} onClick={onExport}>Export All Data</button>
+          </>
+        )}
+      </span>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button className="btn-secondary" disabled={busy} onClick={() => setOpen(false)}>Άκυρο</button>
+        <button className="btn-primary" disabled={busy || !exportFresh} onClick={onConfirm}>
+          {busy ? "Διαγραφή…" : `Ναι, διαγραφή ${count} τουρνουά`}
+        </button>
+      </div>
+    </div>
+  );
+}

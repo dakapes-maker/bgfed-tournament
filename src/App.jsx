@@ -203,7 +203,7 @@ import BusyIndicator, { BUSY_CSS } from "./components/BusyIndicator.jsx";
 import { createBusyStore } from "./lib/busy.js";
 import { ConsistencyReportView } from "./components/ConsistencyReportView.jsx";
 import { PlayerTrendCharts } from "./components/charts.jsx";
-import { MoveToTrashControl, TrashRow } from "./components/trash.jsx";
+import { MoveToTrashControl, TrashRow, EmptyTrashControl } from "./components/trash.jsx";
 import { CalcuttaTab, FinanceTab } from "./components/finance.jsx";
 import { watchAuth, signOutUser, resendVerification, refreshVerification } from "./lib/auth.js";
 import { setPermissionUser } from "./lib/permissions.js";
@@ -2275,6 +2275,57 @@ export default function TournamentManager() {
     }
   }
 
+  /** Deletes one unofficial tournament's document and then takes it out of
+   * the trash list (saved right away). Shared by the per-row deletion and
+   * «Άδειασμα κάδου». Σ1: if the document could not be deleted, stop — the
+   * entry stays in the trash so the deletion can be retried. Returns null
+   * on that failure, otherwise { nextTrash, trashSaved }. */
+  async function purgeOne(entry, currentTrash) {
+    if (!(await deleteTournamentData(entry.id))) {
+      reportSaveFailure(`Οριστική διαγραφή «${entry.name || entry.id}» — δεν διαγράφηκε, παραμένει στον κάδο`);
+      return null;
+    }
+    const nextTrash = currentTrash.filter((t) => t.id !== entry.id);
+    const trashSaved = await saveSysTrash(nextTrash);
+    if (!trashSaved) reportSaveFailure("Κάδος");
+    setTrash(nextTrash);
+    return { nextTrash, trashSaved };
+  }
+
+  /** «Άδειασμα κάδου» (build 2026-12-11.01): every unofficial tournament
+   * of the trash, one by one, with the same steps as the per-row deletion.
+   * Stops at the first failure; official ones are never deleted. */
+  async function emptyTrash() {
+    if (!isSuper || trashBusy) return;
+    const targets = trash.filter((t) => !t.isOfficial);
+    const officialLeft = trash.length - targets.length;
+    if (targets.length === 0) return;
+    setTrashBusy(true);
+    setTrashAction(null);
+    let done = 0;
+    try {
+      await busy.run("Άδειασμα κάδου", async (p) => {
+        p.phase("Άδειασμα κάδου", targets.length);
+        let current = trash;
+        for (const entry of targets) {
+          const res = await purgeOne(entry, current);
+          if (!res) return;
+          current = res.nextTrash;
+          done += 1;
+          p.tick();
+          // the trash list could not be saved: stop, so the list in the
+          // database never falls further behind the deleted documents
+          if (!res.trashSaved) return;
+        }
+      });
+    } finally {
+      setTrashBusy(false);
+    }
+    const rest = officialLeft > 0 ? ` Έμειναν ${officialLeft} επίσημα.` : "";
+    if (done === targets.length) showToast(`Διαγράφηκαν ${done} τουρνουά.${rest}`);
+    else showToast(`Διαγράφηκαν ${done} από ${targets.length} τουρνουά — η διαγραφή σταμάτησε (δες το κόκκινο πλαίσιο).${rest}`);
+  }
+
   /** Permanent deletion — only for tournaments that are NOT official. */
   async function purgeFromTrash(id) {
     const entry = trash.find((t) => t.id === id);
@@ -2285,15 +2336,8 @@ export default function TournamentManager() {
     }
     setTrashBusy(true);
     try {
-      // Σ1: if the document could not be deleted, stop — the entry stays in
-      // the trash so the deletion can be retried.
-      if (!(await deleteTournamentData(id))) {
-        reportSaveFailure(`Οριστική διαγραφή «${entry.name || id}» — δεν διαγράφηκε, παραμένει στον κάδο`);
-        return;
-      }
-      const nextTrash = trash.filter((t) => t.id !== id);
-      if (!(await saveSysTrash(nextTrash))) reportSaveFailure("Κάδος");
-      setTrash(nextTrash);
+      const res = await purgeOne(entry, trash);
+      if (!res) return;
       setTrashAction(null);
       showToast("Το τουρνουά διαγράφηκε οριστικά.");
     } finally {
@@ -9161,10 +9205,21 @@ export default function TournamentManager() {
               <div className="empty-state">Ο κάδος είναι διαθέσιμος μόνο σε Admin.</div>
             ) : (
               <>
-                <div className="footer-actions" style={{ marginTop: 0, marginBottom: 16 }}>
+                <div className="footer-actions" style={{ marginTop: 0, marginBottom: 16, flexWrap: "wrap" }}>
                   <button className="btn-secondary" onClick={() => { setControlTab("data"); setPhase("control"); }}>
                     <ArrowLeft size={15} /> Πίσω στη Διαχείριση
                   </button>
+                  {isSuper && (
+                    <EmptyTrashControl
+                      count={trash.filter((t) => !t.isOfficial).length}
+                      officialCount={trash.filter((t) => t.isOfficial).length}
+                      exportFresh={!!sysState.lastExportAt && Date.now() - new Date(sysState.lastExportAt).getTime() < 24 * 3600 * 1000}
+                      lastExportAt={sysState.lastExportAt}
+                      onExport={exportAllData}
+                      onConfirm={emptyTrash}
+                      busy={trashBusy || busyActive}
+                    />
+                  )}
                 </div>
                 <div className="notice">
                   <Info size={16} style={{ flexShrink: 0, marginTop: 1 }} />
