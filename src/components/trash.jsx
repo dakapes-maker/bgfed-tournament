@@ -115,23 +115,15 @@ export function TrashRow({ entry, busy, action, onAction, onRestore, onPurge, on
 
 /* «Άδειασμα κάδου» (build 2026-12-11.01): permanent deletion of every
  * unofficial tournament in the trash with one confirmation. Only for the
- * super administrator; needs an Export All Data of the last 24 hours and
- * the word «ΑΔΕΙΑΣΜΑ» typed (case and accents ignored). Official ones are
- * skipped — they first need «Σήμανση ως ανεπίσημο». */
-const EMPTY_WORD = "ΑΔΕΙΑΣΜΑ";
-const plainWord = (s) => String(s ?? "").trim().normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
-
+ * super administrator; a warning («Είστε σίγουροι;») and an Export All
+ * Data of the last 24 hours. Official ones are skipped — they first need
+ * «Σήμανση ως ανεπίσημο». */
 export function EmptyTrashControl({ count, officialCount, exportFresh, lastExportAt, onExport, onConfirm, busy }) {
   const [open, setOpen] = useState(false);
-  const [typed, setTyped] = useState("");
-  useEffect(() => {
-    if (!open) setTyped("");
-  }, [open]);
   useEffect(() => {
     if (count === 0) setOpen(false);
   }, [count]);
   if (count === 0) return null;
-  const wordOk = plainWord(typed) === plainWord(EMPTY_WORD);
 
   if (!open) {
     return (
@@ -143,7 +135,7 @@ export function EmptyTrashControl({ count, officialCount, exportFresh, lastExpor
   return (
     <div className="delete-confirm" style={{ flexDirection: "column", alignItems: "stretch", gap: 10, width: "100%" }}>
       <span>
-        Θα διαγραφούν <strong>οριστικά</strong> {count} τουρνουά. Δεν αναιρείται.
+        Πάτε να διαγράψετε <strong>οριστικά</strong> {count} τουρνουά του κάδου. Δεν αναιρείται. Είστε σίγουροι;
       </span>
       {officialCount > 0 && (
         <span>
@@ -160,14 +152,10 @@ export function EmptyTrashControl({ count, officialCount, exportFresh, lastExpor
           </>
         )}
       </span>
-      <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
-        Πληκτρολόγησε «{EMPTY_WORD}»
-        <input type="text" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={EMPTY_WORD} disabled={busy} />
-      </label>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button className="btn-secondary" disabled={busy} onClick={() => setOpen(false)}>Άκυρο</button>
-        <button className="btn-primary" disabled={busy || !exportFresh || !wordOk} onClick={onConfirm}>
-          {busy ? "Διαγραφή…" : `Οριστική διαγραφή ${count} τουρνουά`}
+        <button className="btn-primary" disabled={busy || !exportFresh} onClick={onConfirm}>
+          {busy ? "Διαγραφή…" : `Ναι, διαγραφή ${count} τουρνουά`}
         </button>
       </div>
     </div>
