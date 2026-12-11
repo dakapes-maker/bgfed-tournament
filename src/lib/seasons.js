@@ -128,22 +128,85 @@ export async function pushSeasonUpdate(year, tournamentId, tournamentName, date,
 const ratio = (w, m) => (m > 0 ? w / m : null);
 const entryPct = (e) => ratio(e.wins ?? e.basePoints ?? e.points ?? 0, e.matches ?? 0);
 
+/* ---- Standings ruleset (2026-12-11.02) -----------------------------------
+ * A season rule `ruleset`: "2026" (no field — the order used until now) or
+ * "2027" (Προκήρυξη 2027, άρθρα 15, 17–20: win % first, then a play-off or
+ * a draw for a full tie on the places that matter). */
+export const RULESET_DEFAULT = "2026";
+export const RULESETS = ["2026", "2027"];
+
+/** The ruleset of a season's rules: "2027" only when stored so, else "2026". */
+export function rulesetOf(rules) {
+  return rules && String(rules.ruleset) === "2027" ? "2027" : RULESET_DEFAULT;
+}
+
+/** Criteria after the points in the best N, in order, per ruleset (keys of
+ * `tie.detail.*.decidedBy`; "h2h" follows them, for exactly two players). */
+export const SEASON_CRITERIA = {
+  2026: ["sumAll", "pct", "pctBest"],
+  2027: ["pct", "pctBest", "sumAll"],
+};
+
+/** The options of computeSeasonStandings for a season: its ruleset, the
+ * stored play-off/draw results (sys-state.seasonTieOrder) and the last
+ * qualifying place (cutoffR48, only with qualification zones). */
+export function standingsOptions(sys, seasonId, rules) {
+  const r = rules || rulesForSeason(sys, seasonId);
+  const all = (sys && sys.seasonTieOrder) || {};
+  const tieOrder = Array.isArray(all[String(seasonId)]) ? all[String(seasonId)] : [];
+  return { ruleset: rulesetOf(r), tieOrder, qualCutoff: r.qualZones ? Number(r.cutoffR48) || null : null };
+}
+
+/** How a full tie on places a..b is settled under the 2027 ruleset: a group
+ * with place 1 or the last qualifying place → "playoff"; one wholly inside
+ * 2..(cutoff − 1) → "draw"; else (after the cut-off, or no cut-off) null =
+ * a full tie as before. Without a cut-off (no zones) only place 1 counts. */
+export function fullTieMethod(a, b, qualCutoff) {
+  const c = Number(qualCutoff) || null;
+  if (a <= 1 || (c && a <= c && b >= c)) return "playoff";
+  if (c && a >= 2 && b <= c - 1) return "draw";
+  return null;
+}
+
+const sameKeySet = (a, b) => a.length === b.length && a.every((k) => b.includes(k));
+
+/** Stored play-off/draw results that no longer match a group of tied
+ * players (the tie changed) — for the admin's note. */
+export function staleTieOrders(rows, tieOrder) {
+  const groups = [];
+  (rows || []).forEach((r) => { const g = r.tie && r.tie.group; if (g && !groups.includes(g)) groups.push(g); });
+  return (tieOrder || []).filter((t) => !groups.some((g) => g.applied && sameKeySet(g.keys, t.keys || [])));
+}
+
 /** Season standings, in official order. Main order: points in the best N
- * (`total`). Tie-breaks between players with the same total, in order:
+ * (`total`). Tie-breaks between players with the same total depend on
+ * `opts.ruleset` (SEASON_CRITERIA):
+ * "2026" (default — exactly the order used before 2026-12-11.02):
  * 1) points in all tournaments (`sumAll`), 2) win % in all tournaments,
- * 3) win % in the best N only (both % compared EXACTLY, not rounded),
- * 4) head-to-head in the season — only when exactly two players are still
- * level after 1–3, and only when `headToHead(keyA, keyB) → { winsA, winsB }`
+ * 3) win % in the best N only (both % compared EXACTLY, not rounded);
+ * "2027": 1) win % in all, 2) win % in the best N, 3) points in all;
+ * then 4) head-to-head in the season — only when exactly two players are
+ * still level after 1–3, and only when `headToHead(keyA, keyB) → { winsA, winsB }`
  * is given. A tie that remains is a full tie: the name below keeps the
  * table's order stable and is NOT a criterion (never shown as one).
- * Each row gets `tie`: null, or { withNames, decidedBy, detail: { above, below } }
- * — how the row compares with its tied neighbours (decidedBy 1..4 or "full").
+ * "2027" only: a full tie on place 1 or on the last qualifying place
+ * (`opts.qualCutoff`) is settled by a play-off, one inside the qualifying
+ * places by a draw (fullTieMethod); the result, stored in
+ * `opts.tieOrder` = [{ keys (final order), method, at }], applies only when
+ * its players are EXACTLY the tied group.
+ * Each row gets `tie`: null, or { withNames, decidedBy, ruleset, group?,
+ * detail: { above, below } } — how the row compares with its tied neighbours
+ * (decidedBy "sumAll" | "pct" | "pctBest" | "h2h" | "playoff" | "draw" | "full";
+ * a full tie still to be settled has `settleBy` "playoff"/"draw"). `group`
+ * (2027, settled or to be settled): { keys, names, from, to, method, applied, at }.
  * `completionBonus` (season rule, 2026-12-07.03): extra points for every
  * entry with allRounds — they join the entry's points (best N, total,
  * sumAll), never its wins/matches/%. Each entry gets `bonus`, each row
  * `bonusPoints` (the bonus inside the best N). 0 → exactly as before. */
-export function computeSeasonStandings(season, bestOf, headToHead = null, completionBonus = 0) {
+export function computeSeasonStandings(season, bestOf, headToHead = null, completionBonus = 0, opts = {}) {
   const cb = Math.max(0, Math.round(Number(completionBonus) || 0));
+  const ruleset = rulesetOf(opts);
+  const tieOrder = ruleset === "2027" && Array.isArray(opts.tieOrder) ? opts.tieOrder : [];
   // Σ1: the name shown is the person's CURRENT name in the registry (the
   // stored copy may be older, e.g. after a rename) — no Recompute needed.
   const rows = Object.entries(season.players)
@@ -181,16 +244,17 @@ export function computeSeasonStandings(season, bestOf, headToHead = null, comple
       };
     });
 
-  // Criteria 1–3: the first that tells a and b apart (> 0: a ahead), else 0.
-  const crit = [
-    (a, b) => b.sumAll - a.sumAll,
-    (a, b) => (b.pctExact ?? -1) - (a.pctExact ?? -1),
-    (a, b) => (b.pctBestExact ?? -1) - (a.pctBestExact ?? -1),
-  ];
+  // Criteria 1–3 of the ruleset: the first that tells a and b apart (> 0: a ahead), else null.
+  const critFns = {
+    sumAll: (a, b) => b.sumAll - a.sumAll,
+    pct: (a, b) => (b.pctExact ?? -1) - (a.pctExact ?? -1),
+    pctBest: (a, b) => (b.pctBestExact ?? -1) - (a.pctBestExact ?? -1),
+  };
+  const crit = SEASON_CRITERIA[ruleset];
   const firstDiff = (a, b) => {
     for (let i = 0; i < crit.length; i++) {
-      const d = crit[i](a, b);
-      if (d !== 0) return { by: i + 1, d };
+      const d = critFns[crit[i]](a, b);
+      if (d !== 0) return { by: crit[i], d };
     }
     return null;
   };
@@ -209,14 +273,34 @@ export function computeSeasonStandings(season, bestOf, headToHead = null, comple
       else sub.push([r]);
     });
     const h2h = new Map(); // row → { winsA (its own), winsB (the other's) }
+    const h2hDecided = new Set();
     sub.forEach((s) => {
       if (s.length !== 2 || !headToHead) return;
       const [a, b] = s;
       const { winsA, winsB } = headToHead(a.key, b.key);
       h2h.set(a, { own: winsA, other: winsB });
       h2h.set(b, { own: winsB, other: winsA });
+      if (winsA !== winsB) h2hDecided.add(s);
       if (winsB > winsA) s.reverse();
     });
+    // 2027: full ties (still level after 1–4) on the places that matter are
+    // settled by a play-off or a draw; a stored result reorders the group.
+    const settled = new Map(); // row → group info
+    if (ruleset === "2027") {
+      let place = out.length;
+      sub.forEach((s) => {
+        const from = place + 1;
+        place += s.length;
+        if (s.length < 2 || h2hDecided.has(s)) return;
+        const method = fullTieMethod(from, place, opts.qualCutoff);
+        if (!method) return;
+        const keys = s.map((r) => r.key);
+        const stored = tieOrder.find((t) => Array.isArray(t.keys) && sameKeySet(t.keys, keys));
+        if (stored) s.sort((a, b) => stored.keys.indexOf(a.key) - stored.keys.indexOf(b.key));
+        const info = { keys: s.map((r) => r.key), names: s.map((r) => r.name), from, to: place, method: stored ? stored.method || method : method, applied: !!stored, at: stored ? stored.at || null : null };
+        s.forEach((r) => settled.set(r, info));
+      });
+    }
     const ordered = sub.flat();
     if (ordered.length > 1) {
       const compare = (r, o, sideAbove) => {
@@ -224,8 +308,11 @@ export function computeSeasonStandings(season, bestOf, headToHead = null, comple
         const values = { sumAll: [r.sumAll, o.sumAll], pct: [r.pctExact, o.pctExact], pctBest: [r.pctBestExact, o.pctBestExact] };
         if (f) return { name: o.name, ahead: !sideAbove, decidedBy: f.by, values };
         const hh = h2h.get(r);
-        if (hh && hh.own !== hh.other) return { name: o.name, ahead: hh.own > hh.other, decidedBy: 4, values: { ...values, h2h: [hh.own, hh.other] } };
-        return { name: o.name, ahead: null, decidedBy: "full", values, h2hApplies: sub.find((s) => s.includes(r)).length === 2 };
+        if (hh && hh.own !== hh.other) return { name: o.name, ahead: hh.own > hh.other, decidedBy: "h2h", values: { ...values, h2h: [hh.own, hh.other] } };
+        const h2hApplies = sub.find((s) => s.includes(r)).length === 2;
+        const g = settled.get(r);
+        if (g && g.applied) return { name: o.name, ahead: !sideAbove, decidedBy: g.method, values, h2hApplies };
+        return { name: o.name, ahead: null, decidedBy: "full", values, h2hApplies, ...(g ? { settleBy: g.method } : {}) };
       };
       ordered.forEach((r, i) => {
         const above = i > 0 ? compare(r, ordered[i - 1], true) : null;
@@ -233,6 +320,8 @@ export function computeSeasonStandings(season, bestOf, headToHead = null, comple
         r.tie = {
           withNames: ordered.filter((o) => o !== r).map((o) => o.name),
           decidedBy: (below || above).decidedBy,
+          ruleset,
+          ...(settled.has(r) ? { group: settled.get(r) } : {}),
           detail: { above, below },
         };
       });
@@ -307,14 +396,15 @@ export function cleanCompletionBonus(v) {
 }
 
 /** The stored copy of a season's rules (what createSeason / saveSeasonRules
- * pin): best-of, cut-offs, the zones switch, the ELO weight and the
- * completion bonus. */
+ * pin): best-of, cut-offs, the zones switch, the ELO weight, the
+ * completion bonus and the standings ruleset. */
 export function storedRules(r, setAt) {
   const w = Number(r.eloWeight);
   const cb = cleanCompletionBonus(r.completionBonus);
   // eloWeight (2026-12-06.01): kept only when it is not ×1, so seasons
   // without a weight store exactly what they stored before.
-  return { bestOf: r.bestOf, cutoffR32: r.cutoffR32, cutoffR48: r.cutoffR48, qualZones: !!r.qualZones, ...(w > 0 && w !== 1 ? { eloWeight: w } : {}), ...(cb > 0 ? { completionBonus: cb } : {}), setAt };
+  // ruleset (2026-12-11.02): kept only when it is not the default "2026".
+  return { bestOf: r.bestOf, cutoffR32: r.cutoffR32, cutoffR48: r.cutoffR48, qualZones: !!r.qualZones, ...(w > 0 && w !== 1 ? { eloWeight: w } : {}), ...(cb > 0 ? { completionBonus: cb } : {}), ...(rulesetOf(r) !== RULESET_DEFAULT ? { ruleset: rulesetOf(r) } : {}), setAt };
 }
 
 /* ---- Season closing (Build 3D) ------------------------------------------

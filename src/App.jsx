@@ -96,6 +96,9 @@ import {
   cleanCompletionBonus,
   seasonEntriesFromImport,
   computeSeasonStandings,
+  standingsOptions,
+  rulesetOf,
+  staleTieOrders,
   isoToLocalYMD,
   withLocalDate,
   seasonForDate,
@@ -145,6 +148,8 @@ import {
 } from "./lib/competitions.js";
 import { normClubKey, newClubId, clubsFrom, clubsActive, clubDisplay, clubColor } from "./lib/clubs.js";
 import { SYS_TRASH_ID, SYS_STATE_ID, SYS_IMPORTS_ID, saveSysTrash, saveSysState } from "./lib/sysDocs.js";
+import { withTieOrder, withoutTieOrder } from "./lib/seasonTieOrder.js";
+import { TieGroupBar, TieOrderDialog } from "./components/SeasonTieOrder.jsx";
 import { importCompetitionId, importsCountFor, sourceSheetsOf, importSeason, importDateIso, validateImportBundle, saveImportBundle, importCountsInStandings } from "./lib/imports.js";
 import { MATCHLIST_FORMAT, isMatchlist, validateMatchlist, saveMatchlistImport, countedMatchlistMatches, playerMatchlistGroups } from "./lib/matchlists.js";
 import { ImportBundlePreview } from "./components/ImportBundlePreview.jsx";
@@ -413,6 +418,9 @@ export default function TournamentManager() {
   const [registryClubFilter, setRegistryClubFilter] = useState(""); // "" = all, "none" = without club, or a club id
   const [showGuests, setShowGuests] = useState(false); // dry-run of the registry numbers
   const [rulesDraft, setRulesDraft] = useState(null); // { year, bestOf, cutoffR32, cutoffR48 } while editing season rules
+  // 2026-12-11.02: play-off / draw result being entered (row.tie.group + seasonId), and a save in progress.
+  const [tieOrderEdit, setTieOrderEdit] = useState(null);
+  const [tieOrderBusy, setTieOrderBusy] = useState(false);
   const [players, setPlayers] = useState([]);
   // 2026-12-10: the id counter never falls behind the ids already in the
   // tournament (a tournament reopened after a reload starts the counter at 0,
@@ -915,7 +923,7 @@ export default function TournamentManager() {
         try {
           const season = await loadSeason(sid);
           const rules = rulesForSeason(sysState, sid);
-          const rows = computeSeasonStandings(season || { players: {} }, rules.bestOf, null, rules.completionBonus);
+          const rows = computeSeasonStandings(season || { players: {} }, rules.bestOf, null, rules.completionBonus, standingsOptions(sysState, sid, rules));
           st[c.id] = { seasonId: sid, rules, rows: rows.slice(0, 5).map((r, i) => ({ key: r.key, name: r.name, total: r.total, rank: i + 1 })), all: rows.length };
         } catch {
           st[c.id] = { seasonId: sid, rules: rulesForSeason(sysState, sid), rows: [], all: 0 };
@@ -1988,7 +1996,7 @@ export default function TournamentManager() {
         const rulesY = rulesForSeason(sysState, y);
         const bestOfY = rulesY.bestOf;
         seasonBestOf.push(`${y}: ${bestOfY}`);
-        const standings = computeSeasonStandings(season, bestOfY, await buildSeasonHeadToHead(index, y, fetchTournamentDataStrict, null, await loadStandingsImports(y, fetchTournamentDataStrict)), rulesY.completionBonus);
+        const standings = computeSeasonStandings(season, bestOfY, await buildSeasonHeadToHead(index, y, fetchTournamentDataStrict, null, await loadStandingsImports(y, fetchTournamentDataStrict)), rulesY.completionBonus, standingsOptions(sysState, y, rulesY));
         seasonPlayerCounts.push(`${y}: ${standings.length}`);
         const rows = [["Rank", "Παίκτης", "Events", `Points (best ${bestOfY})`, "Total (all events)", "Wins (regular)", "Matches", "%"]];
         standings.forEach((p, i) => rows.push([i + 1, p.name, p.eventsPlayed, p.total, p.sumAll, p.totalWins, p.totalMatches, p.pct]));
@@ -3012,10 +3020,10 @@ export default function TournamentManager() {
       const seasonFull = await loadSeason(seasonYear);
       const recapRules = rulesForSeason(sysState, seasonYear);
       const recapBestOf = recapRules.bestOf;
-      const afterStandings = computeSeasonStandings(seasonFull, recapBestOf, await buildSeasonHeadToHead(archive, seasonYear, loadTournamentForDisplay, null, importDocsList), recapRules.completionBonus);
+      const afterStandings = computeSeasonStandings(seasonFull, recapBestOf, await buildSeasonHeadToHead(archive, seasonYear, loadTournamentForDisplay, null, importDocsList), recapRules.completionBonus, standingsOptions(sysState, seasonYear, recapRules));
       const seasonBefore = JSON.parse(JSON.stringify(seasonFull));
       Object.values(seasonBefore.players).forEach((p) => { delete p.entries[tournamentId]; });
-      const beforeStandings = computeSeasonStandings(seasonBefore, recapBestOf, await buildSeasonHeadToHead(archive, seasonYear, loadTournamentForDisplay, tournamentId, importDocsList), recapRules.completionBonus);
+      const beforeStandings = computeSeasonStandings(seasonBefore, recapBestOf, await buildSeasonHeadToHead(archive, seasonYear, loadTournamentForDisplay, tournamentId, importDocsList), recapRules.completionBonus, standingsOptions(sysState, seasonYear, recapRules));
       const beforeRank = {};
       beforeStandings.forEach((p, i) => { beforeRank[p.name] = i + 1; });
       const top5Season = afterStandings.slice(0, 5).map((p, i) => {
@@ -3530,7 +3538,7 @@ export default function TournamentManager() {
         });
         if (!h2hRunningByYear[runYear]) h2hRunningByYear[runYear] = {};
         addTournamentHeadToHead(h2hRunningByYear[runYear], tPlayers);
-        const seasonStandingsNow = computeSeasonStandings(seasonRunning, rulesForSeason(sysState, runYear).bestOf, headToHeadFrom(h2hRunningByYear[runYear]), rulesForSeason(sysState, runYear).completionBonus);
+        const seasonStandingsNow = computeSeasonStandings(seasonRunning, rulesForSeason(sysState, runYear).bestOf, headToHeadFrom(h2hRunningByYear[runYear]), rulesForSeason(sysState, runYear).completionBonus, standingsOptions(sysState, runYear));
         if (seasonStandingsNow.length > 0) {
           const leaderKey = normalizeName(seasonStandingsNow[0].name);
           standingsLeaderDays[leaderKey] = (standingsLeaderDays[leaderKey] || 0) + 1;
@@ -6198,7 +6206,8 @@ export default function TournamentManager() {
     const feedsElo = eloRankingsFrom(sysState).some((r) => (r.competitionIds || []).includes(ruleComp));
     const weightNow = cleanEloWeight(rules.eloWeight);
     const weightOk = !d || !feedsElo || !isSuper || (Number(d.eloWeight) >= ELO_WEIGHT_MIN && Number(d.eloWeight) <= ELO_WEIGHT_MAX);
-    const startEdit = () => setRulesDraft({ year, bestOf: rules.bestOf, cutoffR32: rules.cutoffR32, cutoffR48: rules.cutoffR48, qualZones: !!rules.qualZones, eloWeight: weightNow, completionBonus: cleanCompletionBonus(rules.completionBonus) });
+    const startEdit = () => setRulesDraft({ year, bestOf: rules.bestOf, cutoffR32: rules.cutoffR32, cutoffR48: rules.cutoffR48, qualZones: !!rules.qualZones, eloWeight: weightNow, completionBonus: cleanCompletionBonus(rules.completionBonus), ruleset: rulesetOf(rules) });
+    const r27 = rulesetOf(rules) === "2027";
     return (
       <div className="control-sub-card">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -6214,8 +6223,14 @@ export default function TournamentManager() {
             <p style={{ margin: "6px 0 0 0", fontSize: 14 }}>
               Μετράνε τα <strong>{rules.bestOf}</strong> καλύτερα αποτελέσματα.
               {rules.qualZones
-                ? <> 1η θέση: Παίκτης της Χρονιάς και πρόκριση στους 32 · θέσεις 2–{rules.cutoffR32}: πρόκριση στους 32 · θέσεις {rules.cutoffR32 + 1}–{rules.cutoffR48}: πρόκριση στους 48.</>
+                ? r27
+                  ? <> 1η θέση: Παίκτης της Χρονιάς και πρόκριση στην Τελική Φάση με +0,5 στο Ελβετικό · θέσεις 2–{rules.cutoffR32}: πρόκριση με +0,5 · θέσεις {rules.cutoffR32 + 1}–{rules.cutoffR48}: πρόκριση στην Τελική Φάση.</>
+                  : <> 1η θέση: Παίκτης της Χρονιάς και πρόκριση στους 32 · θέσεις 2–{rules.cutoffR32}: πρόκριση στους 32 · θέσεις {rules.cutoffR32 + 1}–{rules.cutoffR48}: πρόκριση στους 48.</>
                 : <> Χωρίς ζώνες πρόκρισης.</>}
+            </p>
+            <p style={{ margin: "4px 0 0 0", fontSize: 14 }}>
+              Κανονισμός Βαθμολογίας: <strong>{r27 ? "2027" : "2026"}</strong>
+              <span style={{ color: "var(--muted)" }}>{r27 ? " — ισοβαθμία: ποσοστό νικών, ποσοστό στα καλύτερα, σύνολο βαθμών, μεταξύ τους, μπαράζ/κλήρωση" : " — ισοβαθμία: σύνολο βαθμών, ποσοστό νικών, ποσοστό στα καλύτερα, μεταξύ τους"}</span>
             </p>
             {cleanCompletionBonus(rules.completionBonus) > 0 && (
               <p style={{ margin: "4px 0 0 0", fontSize: 14 }}>
@@ -6251,6 +6266,13 @@ export default function TournamentManager() {
                 <label title="+N πόντοι σε όποιον παίξει σε όλους τους γύρους του τουρνουά (0 = χωρίς μπόνους)">Μπόνους ολοκλήρωσης</label>
                 <input type="number" min={0} max={5} step={1} value={d.completionBonus ?? 0} onChange={(e) => setRulesDraft({ ...d, completionBonus: e.target.value })} />
               </div>
+              <div style={{ width: 300 }}>
+                <label>Κανονισμός Βαθμολογίας</label>
+                <select value={d.ruleset || "2026"} onChange={(e) => setRulesDraft({ ...d, ruleset: e.target.value })}>
+                  <option value="2026">2026 (Γύροι 32/48)</option>
+                  <option value="2027">2027 (Ελβετικό Τελικής Φάσης)</option>
+                </select>
+              </div>
               <div style={{ width: 170, alignSelf: "flex-end", paddingBottom: 10 }}>
                 <label style={{ display: "inline-flex", gap: 6, alignItems: "center", cursor: "pointer" }}>
                   <input type="checkbox" checked={!!d.qualZones} onChange={(e) => setRulesDraft({ ...d, qualZones: e.target.checked })} /> Ζώνες πρόκρισης
@@ -6259,11 +6281,11 @@ export default function TournamentManager() {
               {d.qualZones && (
                 <>
                   <div style={{ width: 170 }}>
-                    <label>Πρόκριση στους 32 έως θέση</label>
+                    <label>{d.ruleset === "2027" ? "Θέσεις με +0,5 έως θέση" : "Πρόκριση στους 32 έως θέση"}</label>
                     <input type="number" min={1} value={d.cutoffR32} onChange={(e) => setRulesDraft({ ...d, cutoffR32: e.target.value })} />
                   </div>
                   <div style={{ width: 170 }}>
-                    <label>Πρόκριση στους 48 έως θέση</label>
+                    <label>{d.ruleset === "2027" ? "Θέσεις πρόκρισης έως θέση" : "Πρόκριση στους 48 έως θέση"}</label>
                     <input type="number" min={1} value={d.cutoffR48} onChange={(e) => setRulesDraft({ ...d, cutoffR48: e.target.value })} />
                   </div>
                 </>
@@ -6285,7 +6307,12 @@ export default function TournamentManager() {
               Μπόνους ολοκλήρωσης: +N πόντοι στη Βαθμολογία σε όποιον παίξει σε όλους τους γύρους του τουρνουά (κανονικός αγώνας, bye ή νίκη με Α.Α.· όχι ήττα με Α.Α.). Μετράει στους πόντους, όχι στις νίκες ή στο ποσοστό. 0 = χωρίς μπόνους. Αλλαγή του αριθμού δεν χρειάζεται Recompute· αποτελέσματα γραμμένα πριν από το build 2026-12-07.03 το παίρνουν μετά από ένα Recompute Βαθμολογίας.
             </p>
             {!valid && <p className="field-warning">{Number(d.completionBonus || 0) < 0 || Number(d.completionBonus || 0) > 5 || !Number.isInteger(Number(d.completionBonus || 0)) ? "Μπόνους ολοκλήρωσης: ακέραιος από 0 έως 5." : d.qualZones ? "Ακέραιοι ≥ 1, και η θέση για τους 48 όχι μικρότερη από τη θέση για τους 32." : "Ακέραιος ≥ 1."}</p>}
-            {d.qualZones && <p style={{ fontSize: 13, color: "var(--muted)", margin: "6px 0 0 0" }}>Με ζώνες πρόκρισης η Βαθμολογία χρωματίζει τις θέσεις: 1η Παίκτης της Χρονιάς, μετά πρόκριση στους 32 και στους 48 (κανόνας της Τελικής Φάσης της Ομοσπονδίας).</p>}
+            {d.qualZones && <p style={{ fontSize: 13, color: "var(--muted)", margin: "6px 0 0 0" }}>{d.ruleset === "2027"
+              ? "Με ζώνες πρόκρισης η Βαθμολογία χρωματίζει τις θέσεις: 1η Παίκτης της Χρονιάς, μετά πρόκριση με +0,5 στο Ελβετικό και πρόκριση στην Τελική Φάση (Προκήρυξη 2027)."
+              : "Με ζώνες πρόκρισης η Βαθμολογία χρωματίζει τις θέσεις: 1η Παίκτης της Χρονιάς, μετά πρόκριση στους 32 και στους 48 (κανόνας της Τελικής Φάσης της Ομοσπονδίας)."}</p>}
+            <p style={{ fontSize: 13, color: "var(--muted)", margin: "6px 0 0 0" }}>
+              Κανονισμός 2027 (Προκήρυξη 2027, άρθρο 17): σε ίσους βαθμούς 1) ποσοστό νικών σε όλα, 2) ποσοστό στα καλύτερα, 3) σύνολο βαθμών, 4) μεταξύ τους· σε πλήρη ισοβαθμία μπαράζ για την 1η και την τελευταία θέση πρόκρισης, κλήρωση για τις άλλες θέσεις πρόκρισης (καταχώριση από τη σελίδα Βαθμολογίας). Ο κανονισμός 2026 κρατά τη σειρά που ίσχυε.
+            </p>
             <p style={{ fontSize: 13, color: "var(--muted)", margin: "8px 0 0 0" }}>
               Αφορά μόνο τη σεζόν {sn(year)}. Οι άλλες σεζόν δεν αλλάζουν. Δεν χρειάζεται Recompute: η Βαθμολογία υπολογίζεται αμέσως με τους νέους κανόνες.
             </p>
@@ -6317,6 +6344,8 @@ export default function TournamentManager() {
     // Completion bonus (2026-12-07.03): kept only when > 0 (storedRules).
     const bonus = cleanCompletionBonus(rulesDraft.completionBonus);
     if (bonus > 0) next.completionBonus = bonus;
+    // Standings ruleset (2026-12-11.02): kept only when it is not "2026".
+    if (rulesetOf(rulesDraft) !== "2026") next.ruleset = rulesetOf(rulesDraft);
     // Pin the rules of every earlier season that is still only inheriting,
     // so that rules set for this season can never change a past one.
     const all = { ...(sysState.seasonRules || {}) };
@@ -6340,6 +6369,35 @@ export default function TournamentManager() {
         : `Οι κανόνες της σεζόν ${sn(year)} αποθηκεύτηκαν.`);
     } else {
       reportSaveFailure(`Κανόνες σεζόν ${sn(year)} — δεν αποθηκεύτηκαν`);
+    }
+  }
+  /** Ruleset 2027 (2026-12-11.02): stores (keys = final order) or removes
+   * (keys = null) the play-off / draw result of a tied group in
+   * sys-state.seasonTieOrder — built from a strict read of sys-state, so a
+   * result entered meanwhile by another admin is kept. Super-admin only. */
+  async function saveSeasonTieOrder(seasonId, group, keys) {
+    if (!isSuper || seasonLocked(sysState, seasonId)) return;
+    setTieOrderBusy(true);
+    try {
+      let cur;
+      try {
+        cur = (await fetchTournamentDataStrict(SYS_STATE_ID)) || {};
+      } catch {
+        reportSaveFailure(`Μπαράζ/κλήρωση σεζόν ${sn(seasonId)} — οι ρυθμίσεις δεν διαβάστηκαν· τίποτα δεν αποθηκεύτηκε`);
+        return;
+      }
+      const all = keys
+        ? withTieOrder(cur.seasonTieOrder, seasonId, keys, group.method)
+        : withoutTieOrder(cur.seasonTieOrder, seasonId, group.keys);
+      if (await saveSysState({ seasonTieOrder: all })) {
+        setSysState((st) => ({ ...st, seasonTieOrder: all }));
+        setTieOrderEdit(null);
+        showToast(keys ? `Η σειρά των θέσεων ${group.from}–${group.to} αποθηκεύτηκε.` : group.from ? `Η καταχώριση για τις θέσεις ${group.from}–${group.to} αναιρέθηκε.` : "Η παλιά καταχώριση διαγράφηκε.");
+      } else {
+        reportSaveFailure(`Μπαράζ/κλήρωση σεζόν ${sn(seasonId)} — δεν αποθηκεύτηκε`);
+      }
+    } finally {
+      setTieOrderBusy(false);
     }
   }
   // #endregion Σεζόν & ημερολόγιο
@@ -6655,6 +6713,8 @@ export default function TournamentManager() {
         .entry-breakdown { display: flex; gap: 10px; align-items: center; font-size: 12px; color: var(--muted); }
         .entry-breakdown strong { color: var(--ink); font-size: 13px; }
         .entry-breakdown .st-bonus { color: var(--muted); font-weight: 400; font-style: italic; }
+        .st-tiegroup td { background: var(--accent-soft); font-size: 13px; padding: 6px 14px !important; }
+        .st-tiegroup-actions { display: inline-flex; gap: 6px; margin-left: 10px; vertical-align: middle; }
 
         .finance-summary { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
         .finance-stat { flex: 1; min-width: 120px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
@@ -7644,11 +7704,21 @@ export default function TournamentManager() {
           saveSeasonView(seasonBrowseComp, y);
         };
         const rules = rulesForSeason(sysState, seasonBrowseYear);
+        // 2026-12-11.02: the season's ruleset (criteria order, play-off/draw, zone texts).
+        const stOpts = standingsOptions(sysState, seasonBrowseYear, rules);
+        const r27 = stOpts.ruleset === "2027";
         const loading = seasonDataYear !== seasonBrowseYear || seasonH2H.year !== seasonBrowseYear;
-        const seasonStandings = loading ? [] : computeSeasonStandings(seasonData, rules.bestOf, seasonH2H.year === seasonBrowseYear ? seasonH2H.fn : null, rules.completionBonus);
+        const seasonStandings = loading ? [] : computeSeasonStandings(seasonData, rules.bestOf, seasonH2H.year === seasonBrowseYear ? seasonH2H.fn : null, rules.completionBonus, stOpts);
         const hasRows = seasonStandings.length > 0;
         const zones = hasRows && rules.qualZones;
         const qual = { roundA: 32, cutoffA: rules.cutoffR32, roundB: 48, cutoffB: rules.cutoffR48 };
+        const qualText = r27
+          ? [L.stTier1R27, L.stTier2R27(qual.cutoffA), L.stTier3R27(qual.cutoffA, qual.cutoffB)]
+          : [L.stTier1(qual.roundA), L.stTier2(qual.roundA, qual.cutoffA), L.stTier3(qual.roundB, qual.cutoffA, qual.cutoffB)];
+        // Play-off / draw (2027): super-admin enters results; read-only when
+        // the season is locked; never while head-to-head failed to load.
+        const tieAdmin = r27 && isSuper && !seasonH2H.failed;
+        const staleTies = tieAdmin && !loading ? staleTieOrders(seasonStandings, stOpts.tieOrder) : [];
         function rowClassForRank(rank) {
           if (rank === 1) return "qual-tier1";
           if (rank <= qual.cutoffA) return "qual-tier2";
@@ -7689,10 +7759,10 @@ export default function TournamentManager() {
             {hasRows && (
               <CriteriaNotice
                 lead={L.stNotice(sn(seasonBrowseYear), rules.bestOf)}
-                summary={L.stSummary(rules.bestOf)}
+                summary={r27 ? L.stSummaryR27(rules.bestOf, rules.qualZones) : L.stSummary(rules.bestOf)}
                 moreLabel={L.critMore}
                 lessLabel={L.critLess}
-                definitions={L.stDefs(rules.bestOf)}
+                definitions={r27 ? L.stDefsR27(rules.bestOf, rules.qualZones) : L.stDefs(rules.bestOf)}
                 closing={L.stHowTo}
               >
                 {rules.completionBonus > 0 && <p>{L.stBonusNotice(rules.completionBonus)}</p>}
@@ -7713,15 +7783,37 @@ export default function TournamentManager() {
             {zones && (
               <div className="qual-legend">
                 <div className="qual-row qual-tier1">
-                  <span>{L.stTier1(qual.roundA)}</span>
+                  <span>{qualText[0]}</span>
                 </div>
                 <div className="qual-row qual-tier2">
-                  <span>{L.stTier2(qual.roundA, qual.cutoffA)}</span>
+                  <span>{qualText[1]}</span>
                 </div>
                 <div className="qual-row qual-tier3">
-                  <span>{L.stTier3(qual.roundB, qual.cutoffA, qual.cutoffB)}</span>
+                  <span>{qualText[2]}</span>
                 </div>
               </div>
+            )}
+
+            {staleTies.length > 0 && (
+              <div className="card" style={{ borderLeft: "4px solid #9a5b00", padding: "10px 14px", fontSize: 13 }}>
+                <strong>Η ισοβαθμία άλλαξε — η καταχώριση μπαράζ/κλήρωσης δεν ισχύει πια.</strong>
+                {staleTies.map((t, k) => (
+                  <p key={k} style={{ margin: "4px 0 0 0" }}>
+                    {t.method === "draw" ? "Κλήρωση" : "Μπαράζ"}{t.at ? ` (${formatDate(t.at)})` : ""}: {(t.keys || []).map((key) => displayNameFor(key, key)).join(", ")}
+                    {!seasonLocked(sysState, seasonBrowseYear) && (
+                      <button className="btn-ghost" style={{ marginLeft: 8 }} disabled={tieOrderBusy} onClick={() => saveSeasonTieOrder(seasonBrowseYear, { keys: t.keys || [], from: "", to: "" }, null)}>Διαγραφή</button>
+                    )}
+                  </p>
+                ))}
+              </div>
+            )}
+            {tieOrderEdit && tieOrderEdit.seasonId === seasonBrowseYear && (
+              <TieOrderDialog
+                group={tieOrderEdit.group}
+                busy={tieOrderBusy}
+                onCancel={() => setTieOrderEdit(null)}
+                onSave={(keys) => saveSeasonTieOrder(seasonBrowseYear, tieOrderEdit.group, keys)}
+              />
             )}
 
             {loading ? (
@@ -7755,8 +7847,19 @@ export default function TournamentManager() {
                     <tbody>
                       {seasonStandings.map((p, i) => {
                         const rank = i + 1;
+                        const tg = tieAdmin && p.tie && p.tie.group && p.tie.group.keys[0] === p.key ? p.tie.group : null;
                         return (
                         <React.Fragment key={p.name}>
+                          {tg && (
+                            <TieGroupBar
+                              group={tg}
+                              colSpan={9}
+                              locked={seasonLocked(sysState, seasonBrowseYear)}
+                              busy={tieOrderBusy}
+                              onEnter={(g) => setTieOrderEdit({ seasonId: seasonBrowseYear, group: g })}
+                              onUndo={(g) => saveSeasonTieOrder(seasonBrowseYear, g, null)}
+                            />
+                          )}
                           <tr
                             className={zones ? rowClassForRank(rank) : ""}
                             style={{ cursor: "pointer" }}
