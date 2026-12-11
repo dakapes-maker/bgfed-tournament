@@ -117,11 +117,15 @@ console.log("3. Διπλή Α.Α.");
   const t3 = k3.matches.find((x) => x.id === THIRD_ID);
   ok(t3.result && t3.result.method === "walkover" && t3.result.winnerId === s2.p2, "ημιτελικός με διπλή Α.Α. → ο ηττημένος του άλλου 3ος χωρίς αγώνα");
   const fin3 = k3.matches.find((x) => x.id === "r3m1");
-  ok(setKnockoutResult(k3, "r3m1", { method: "double_retirement" }) === null && fin3.result && fin3.result.method === "walkover", "όχι διπλή Α.Α. στον τελικό");
-  // double retirement in the final (when it is played) refused
+  ok(setKnockoutResult(k3, "r3m1", { method: "double_retirement" }) === null && fin3.result && fin3.result.method === "walkover", "όχι διπλή Α.Α. σε τελικό χωρίς αγώνα (πέρασμα)");
+  // double retirement in the final (build 2026-12-12.01): allowed = shared 1st place
   let k5 = drawBracket(ids(4), { sf: 5, final: 7 }, rnd);
   for (const id of ["r1m1", "r1m2"]) { const m = k5.matches.find((x) => x.id === id); k5 = setKnockoutResult(k5, id, { winnerId: m.p1, loserId: m.p2, method: "normal" }); }
-  ok(setKnockoutResult(k5, "r2m1", { method: "double_retirement" }) === null, "ο τελικός αρνείται διπλή Α.Α.");
+  {
+    const kf = setKnockoutResult(k5, "r2m1", { method: "double_retirement" });
+    const top = kf && knockoutStandings(kf, ids(4).map((id) => ({ id, name: id }))).filter((r) => r.rank === 1);
+    ok(kf && top.length === 2 && top.every((r) => r.shared && r.stage === "championShared" && r.koLosses === 0), "διπλή Α.Α. στον τελικό → «1=», «1=», χωρίς ήττα");
+  }
   k5 = setKnockoutResult(k5, THIRD_ID, { method: "double_retirement" });
   const fm = k5.matches.find((x) => x.id === "r2m1");
   k5 = setKnockoutResult(k5, "r2m1", { winnerId: fm.p1, loserId: fm.p2, method: "normal" });

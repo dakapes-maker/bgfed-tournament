@@ -15,6 +15,7 @@ export function KnockoutStandings({ rows, rounds, onOpenPlayer }) {
   const stageText = (r) => {
     switch (r.stage) {
       case "champion": return L.koWinner;
+      case "championShared": return L.koChampionShared;
       case "runnerUp": return L.koRunnerUp;
       case "third": return L.koThirdPlace;
       case "fourth": return L.koFourthPlace;

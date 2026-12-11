@@ -10039,7 +10039,7 @@ export default function TournamentManager() {
             <div className="winner-banner">
               <Trophy size={34} className="trophy" />
               <p className="sub">{L.tWinner}</p>
-              <p className="name">{koData ? (standings[0]?.rank === 1 ? pn(standings[0].name) : L.koNoWinner) : standings[0]?.shared ? standings.filter((p) => p.rank === 1).map((p) => pn(p.name)).join(" · ") : pn(standings[0]?.name)}</p>
+              <p className="name">{koData ? (standings[0]?.rank === 1 ? standings.filter((p) => p.rank === 1).map((p) => pn(p.name)).join(" · ") : L.koNoWinner) : standings[0]?.shared ? standings.filter((p) => p.rank === 1).map((p) => pn(p.name)).join(" · ") : pn(standings[0]?.name)}</p>
               {!koData && winnerTieLine(standings, L) && <p className="sub">{winnerTieLine(standings, L)}</p>}
             </div>
 

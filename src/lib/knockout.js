@@ -272,14 +272,12 @@ export function canEditResult(knockout, matchId) {
 }
 
 /** New knockout with the result of a ready match (or a changed one where
- * canEditResult); null when not allowed. A double retirement is never
- * allowed in the final. */
+ * canEditResult); null when not allowed. A double retirement in the final
+ * (build 2026-12-12.01) = the final was not played: shared 1st place. */
 export function setKnockoutResult(knockout, matchId, result) {
   const m = matchMap(knockout)[matchId];
   if (!m || !m.p1 || !m.p2 || !result || !MANUAL.has(result.method)) return null;
   if (m.result && !canEditResult(knockout, matchId)) return null;
-  const isFinal = m.id !== THIRD_ID && m.round === knockout.rounds;
-  if (isFinal && result.method === "double_retirement") return null;
   const clean = result.method === "double_retirement"
     ? { winnerId: null, loserId: null, method: "double_retirement" }
     : { winnerId: result.winnerId, loserId: result.loserId, method: result.method };
@@ -361,7 +359,8 @@ export function knockoutHistory(knockout) {
 }
 
 /** Knockout standings — rows { ...player, rank (null = still in), shared,
- * stage, stageRound, koWins, koLosses }. 1 winner of the final, 2 its
+ * stage, stageRound, koWins, koLosses }. 1 winner of the final (a double
+ * retirement there: «1=», «1=», the final not played), 2 its
  * loser, 3/4 the third-place match (a double retirement there: «3=»,
  * «3=»), then everyone else by the round they went out in (the later, the
  * higher), sharing the place; those out by a double retirement come after
@@ -382,10 +381,13 @@ export function knockoutStandings(knockout, players) {
     const isThird = m.id === THIRD_ID;
     const isFinal = !isThird && m.round === rounds;
     if (r.method === "double_retirement") {
-      inc(losses, m.p1);
-      inc(losses, m.p2);
+      if (!isFinal) {
+        inc(losses, m.p1);
+        inc(losses, m.p2);
+      }
       [m.p1, m.p2].forEach((id) => {
-        if (isThird) stage[id] = { group: "third", stage: "thirdShared" };
+        if (isFinal) stage[id] = { group: "champion", stage: "championShared" };
+        else if (isThird) stage[id] = { group: "third", stage: "thirdShared" };
         else stage[id] = { group: `dr${m.round}`, stage: "round", stageRound: m.round };
       });
       return;

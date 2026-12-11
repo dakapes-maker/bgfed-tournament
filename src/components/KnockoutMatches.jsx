@@ -85,7 +85,7 @@ export function KnockoutMatches({ knockout, byId, ratingOf, canEdit = false, all
             </span>
           </div>
         ))}
-        {isDouble && <div className="match-row-tag">{isThird ? L.koThirdDoubleRet : L.koDoubleRet}</div>}
+        {isDouble && <div className="match-row-tag">{isFinal ? L.koFinalDoubleRet : isThird ? L.koThirdDoubleRet : L.koDoubleRet}</div>}
         {r && !isDouble && r.method === "retirement" && <div className="match-row-tag">{nameOf(r.loserId)} {L.tRetiredTag}</div>}
         {!r && !canEdit && <div className="match-row-tag">{L.tInProgress}</div>}
         {editable && expanded && (
@@ -99,13 +99,11 @@ export function KnockoutMatches({ knockout, byId, ratingOf, canEdit = false, all
               <button className="btn-ghost" onClick={() => { setOpen(null); onSet(m.id, p2.id, p1.id, "retirement"); }}><UserX size={13} /> {p1.name} Α.Α.</button>
               <button className="btn-ghost" onClick={() => { setOpen(null); onSet(m.id, p1.id, p2.id, "retirement"); }}><UserX size={13} /> {p2.name} Α.Α.</button>
             </div>
-            {!isFinal && (
-              <div className="retire-row">
-                <button className="btn-ghost" style={{ color: "var(--muted)" }} onClick={() => { setOpen(null); onSet(m.id, null, null, "double_retirement"); }}>
-                  <UserX size={13} /> {isThird ? "Και οι δύο Α.Α. — κοινή 3η θέση" : "Και οι δύο Α.Α. — κανείς δεν προχωρά"}
-                </button>
-              </div>
-            )}
+            <div className="retire-row">
+              <button className="btn-ghost" style={{ color: "var(--muted)" }} onClick={() => { setOpen(null); onSet(m.id, null, null, "double_retirement"); }}>
+                <UserX size={13} /> {isFinal ? "Ο τελικός δεν παίζεται — κοινή 1η θέση" : isThird ? "Και οι δύο Α.Α. — κοινή 3η θέση" : "Και οι δύο Α.Α. — κανείς δεν προχωρά"}
+              </button>
+            </div>
             {r && allowClear && <button className="btn-ghost" onClick={() => { setOpen(null); onClear(m.id); }}>Αναίρεση</button>}
           </div>
         )}
